@@ -21,7 +21,8 @@ pymodbus[serial]>=3.17.0,<3.18.0
 pyownet>=0.10.0,<1         # OWFS/owserver TCP client; last released 2019, small stable protocol surface
 pysnmp>=7.1.26,<8          # SNMPv1/v2c/v3 adapter; 6.x restructured hlapi paths
 soco>=0.33.4,<0.34          # Sonos local UPnP reads
-sonos-websocket>=0.2.0,<0.3  # Sonos local player capabilities
+# AudioClip needs non-retrying commands and unambiguous clip IDs.
+sonos-websocket @ https://github.com/teknex/sonos-websocket/archive/cd4d7e9536c39f8b954b6a12b39232c34ab4138c.tar.gz#sha256=6bd2a5e4fcb8899c993c6964b7c40ac2371d373df120eb33b728fd2729860865
 aiohttp>=3.14.5,<4           # adapter-owned WebSocket session
 
 # Bounded MP3 validation and decoding
