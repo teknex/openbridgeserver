@@ -38,9 +38,9 @@ change, including quality changes. A failed state read or ID mismatch
 publishes `available=false`, clears the other state readings with bad
 quality and sets AudioClip to `unknown` with uncertain quality. The next
 successful poll restores fresh values. Polls are 5–3600 seconds apart
-(default 30). There are no subscriptions or device writes.
+(default 30). Instances are read-only by default.
 
-Only an enabled AudioClip binding triggers the additional WebSocket
+During polling, only an enabled `audio_clip` binding triggers a WebSocket
 query. A successful read of the matching player's capability list without
 `AUDIO_CLIP` means `unsupported`. A missing or failed read means `unknown`
 and leaves the other metrics intact. This measures advertised capability
@@ -48,9 +48,56 @@ only. Some S1 players omit the full household ID from the initial reply.
 If known, supply it as optional `household_id`. The released client has no
 automatic status fallback. No cloud credentials are required.
 
+## Optional native AudioClip
+
+**sonos-websocket 0.2.0 supports readings only.** OBS rejects playback
+configuration unless the client exposes `SonosCommandOutcomeUnknown`.
+Use a verified client that sends each clip command once, validates replies
+and discards ambiguous connections. The client currently consumes events
+while waiting for replies. OBS captures them via aiohttp's
+`ws_response_class` on the same socket, with a single reader.
+
+Add these fields to the instance configuration. The player must be able to
+fetch the URL. Use a trusted HTTP(S) URL without credentials or secrets.
+Set an explicit clip volume from 1 to 100.
+
+```json
+{"clip_enabled": true, "clip_url": "https://media.example.org/chime.mp3", "clip_volume": 17}
+```
+
+Create three separate datapoints. Use the binding body above with the
+corresponding direction and metric. Leave transformations and throttling off.
+
+| Metric | Direction | OBS type | Example |
+| --- | --- | --- | --- |
+| `clip_play` | DEST | INTEGER | Write `42` to request the configured clip |
+| `clip_cancel` | DEST | INTEGER | Write `42` to cancel only that request |
+| `clip_status` | SOURCE | STRING | Read `42:active` or follow the value events |
+
+Use increasing positive integers below 2⁵³ per instance. OBS records the
+highest play number in SQLite before contacting the device. It ignores
+old numbers across restarts. A new number during playback yields `busy`
+and consumes that number. Nothing gets queued. Use a fresh number for a
+deliberate new request. A successful datapoint write only submits a request.
+
+- OBS checks identity, solo membership, mute and capability afresh. It
+  subscribes and checks the initial status before loading. An uncertain,
+  busy or ineligible player yields `skipped`. A load refusal yields `rejected`.
+- `accepted` confirms the load reply. Matching events yield `active` and
+  `done`, `done_without_active`, `error`, `interrupted` or `dismissed`.
+- Cancellation before sending yields `cancelled_before_load`. During loading,
+  OBS waits for the returned clip ID. Only that ID can be cancelled, once.
+  `cancel_accepted` and `cancel_rejected` describe the reply. Only a matching
+  `dismissed` event confirms dismissal.
+- `load_unknown` or `cancel_unknown` means a command may have taken effect.
+  A missing terminal event after 60 seconds or a lost subscription yields
+  `status_unknown`. OBS never retries or switches to ordinary playback.
+  Reloading bindings, disabling or restarting closes the socket and drops
+  ownership. A clip already sent can still play to completion.
+
 ## Dependencies and verification
 
-Tested minimums on Python 3.14 are SoCo 0.33.4 (MIT), sonos-websocket
+Tested read-only minimums on Python 3.14 are SoCo 0.33.4 (MIT), sonos-websocket
 0.2.0 (MIT) and aiohttp 3.14.5 (Apache-2.0 and MIT). SoCo's public service
 actions allow explicit timeouts and a fresh topology on every poll.
 The WebSocket client's public `get_groups()` exposes player capabilities.
@@ -61,11 +108,12 @@ authenticate a device.
 Run from the checkout root with the development dependencies installed.
 
 ```sh
-tools/with-venv pytest tests/adapters/test_sonos.py tests/contracts/test_soco_contract.py tests/contracts/test_sonos_websocket_contract.py --cov=obs.adapters.sonos --cov-branch --cov-report=term-missing
+tools/with-venv pytest tests/adapters/test_sonos*.py tests/contracts/test_soco_contract.py tests/contracts/test_sonos_websocket_contract.py --cov=obs.adapters.sonos --cov-branch --cov-report=term-missing
 tools/with-venv pytest tests/integration/test_sonos_adapter_api.py
 ```
 
-The tests use synthetic SOAP and WebSocket endpoints on loopback. The
+Run with both clients. The released client skips playback cases and must
+reject opt-in configuration. The tests use synthetic SOAP and WebSocket endpoints on loopback. The
 integration test also uses the standard Docker Mosquitto fixture and a
 temporary OBS database. They do not verify device TLS, firmware behaviour
 or playback on S1 or S2.

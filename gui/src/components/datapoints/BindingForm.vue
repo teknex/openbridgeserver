@@ -189,7 +189,7 @@
       <div v-if="selectedAdapterType === 'SONOS'" class="form-group">
         <label class="label" for="sonos-metric">{{ $t('adapters.bindingForm.sonos.metric') }}</label>
         <select id="sonos-metric" v-model="cfg.metric" class="input">
-          <option v-for="metric in SONOS_METRICS" :key="metric" :value="metric">
+          <option v-for="metric in sonosMetrics" :key="metric" :value="metric">
             {{ $t(`adapters.bindingForm.sonos.${metric}`) }}
           </option>
         </select>
@@ -415,9 +415,9 @@ const anwOffsetSelect  = ref('')  // '' | '1' | '7' | '14' | 'custom'
 
 const THROTTLE_FACTORS = { ms: 1, s: 1000, min: 60_000, h: 3_600_000 }
 
-// Adapter types that only ever observe values, so the direction select is
-// hidden and SOURCE is forced (see the watcher further down and submit()).
+// The adapter determines direction. Sonos command metrics are DEST, all others SOURCE.
 const DIRECTION_LOCKED_TYPES = ['ANWESENHEITSSIMULATION', 'MESSAGE', 'WEBHOOK', 'SONOS']
+const SONOS_COMMANDS = ['clip_play', 'clip_cancel']
 const SONOS_METRICS = ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip']
 
 const form = reactive({
@@ -1148,7 +1148,13 @@ watch(selectedAdapterType, type => {
   if (type === 'SNMP' && !cfg.poll_interval) cfg.poll_interval = 30.0
 })
 
+const sonosMetrics = computed(() => selectedInstance.value?.config?.clip_enabled || props.initial?.config?.metric?.startsWith('clip_')
+  ? [...SONOS_METRICS, ...SONOS_COMMANDS, 'clip_status']
+  : SONOS_METRICS)
+
 watch(selectedInstanceId, (newId, oldId) => {
+  if (selectedAdapterType.value === 'SONOS' && !sonosMetrics.value.includes(cfg.metric)) cfg.metric = 'available'
+
   if (oldId && selectedAdapterType.value === 'MESSAGE') {
     cfg.providers = []
   }
@@ -1602,7 +1608,8 @@ async function submit() {
         error.value = t(valueErrorKey); saving.value = false; return
       }
     }
-    const effectiveDirection = DIRECTION_LOCKED_TYPES.includes(selectedAdapterType.value) ? 'SOURCE' : form.direction
+    const sonosCommand = selectedAdapterType.value === 'SONOS' && SONOS_COMMANDS.includes(cfg.metric)
+    const effectiveDirection = sonosCommand ? 'DEST' : DIRECTION_LOCKED_TYPES.includes(selectedAdapterType.value) ? 'SOURCE' : form.direction
     const throttleMs = form.throttle_value > 0
       ? Math.round(form.throttle_value * THROTTLE_FACTORS[form.throttle_unit]) : null
     let resolvedValueMap = null

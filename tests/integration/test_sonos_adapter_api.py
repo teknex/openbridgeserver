@@ -1,18 +1,30 @@
 """Local Sonos through normal instance, binding and value routes with a disposable broker."""
 
+import asyncio
 import uuid
 
 import pytest
+from sonos_websocket import exception
 
 from obs.adapters.registry import get_instance_by_id
 from obs.core.event_bus import DataValueEvent, get_event_bus
 from tests.integration.conftest import assert_datapoint_shape, assert_value_out_shape
-from tests.sonos_player import CONFIG, OTHER, PLAYER, synthetic_player, until  # noqa: F401
+from tests.sonos_player import CLIP_CONFIG, CONFIG, OTHER, PLAYER, AudioPlayer, snapshot, synthetic_player, until  # noqa: F401
 
 pytestmark = pytest.mark.integration
 
 
-async def test_local_player_bindings(client, auth_headers, player):
+@pytest.fixture
+def api(client, auth_headers):
+    async def request(method, path, body=None, status=200):
+        result = await client.request(method, f"/api/v1/{path}", headers=auth_headers, json=body)
+        assert result.status_code == status, result.text
+        return result.json() if result.content else None
+
+    return request
+
+
+async def test_local_player_bindings(api, player):
     expected = {
         "available": ("BOOLEAN", True),
         "transport": ("STRING", "PLAYING"),
@@ -22,15 +34,10 @@ async def test_local_player_bindings(client, auth_headers, player):
         "audio_clip": ("STRING", "supported"),
     }
 
-    async def api(method, path, body=None, status=200):
-        result = await client.request(method, f"/api/v1/{path}", headers=auth_headers, json=body)
-        assert result.status_code == status, result.text
-        return result.json() if result.content else None
-
     schema = await api("GET", "adapters/SONOS/schema")
     assert set(schema["required"]) == {"host", "player_id"}
     schema = await api("GET", "adapters/SONOS/binding-schema")
-    assert set(schema["properties"]["metric"]["enum"]) == set(expected)
+    assert set(schema["properties"]["metric"]["enum"]) == set(expected) | {"clip_play", "clip_cancel", "clip_status"}
     instance = await api("POST", "adapters/instances", {"name": "Studio", "adapter_type": "SONOS", "config": CONFIG, "enabled": False}, 201)
     instance_id = instance["id"]
     route = f"adapters/instances/{instance_id}"
@@ -91,6 +98,69 @@ async def test_local_player_bindings(client, auth_headers, player):
         assert not player.sockets and len(events) == 19
     finally:
         bus.unsubscribe(DataValueEvent, record)
+        await api("DELETE", route, status=204)
+        for path in points.values():
+            await api("DELETE", path, status=204)
+
+
+async def test_clip_commands_through_datapoints(api, player):
+    payload = {"name": "Studio clips", "adapter_type": "SONOS", "config": CLIP_CONFIG, "enabled": False}
+    if not hasattr(exception, "SonosCommandOutcomeUnknown"):
+        await api("POST", "adapters/instances", payload, 422)
+        assert not player.calls
+        return
+    device = AudioPlayer(player)
+    device.before_load, device.after_load = device.after_load, ()
+    device.before_cancel, device.after_cancel = device.after_cancel, ()
+    instance = await api("POST", "adapters/instances", payload, 201)
+    route = f"adapters/instances/{instance['id']}"
+    points = {}
+    try:
+        for metric in ("clip_play", "clip_cancel", "clip_status", "audio_clip"):
+            source = metric in ("clip_status", "audio_clip")
+            dp = await api("POST", "datapoints/", {"name": f"Sonos-{metric}", "data_type": "STRING" if source else "INTEGER"}, 201)
+            path = points[metric] = f"datapoints/{dp['id']}"
+            binding = {"adapter_instance_id": instance["id"], "direction": "SOURCE" if source else "DEST", "config": {"metric": metric}}
+            await api("POST", path + "/bindings", binding | {"direction": "BOTH"}, 422)
+            await api("POST", path + "/bindings", binding, 201)
+
+        player.household = None
+        player.control_id = "Sonos_test"
+        await api("PATCH", route, {"enabled": True})
+        adapter = get_instance_by_id(instance["id"])
+
+        async def write(metric, value):
+            await api("POST", points[metric] + "/value", {"value": value}, 204)
+
+        async def expect(status):
+            async with asyncio.timeout(3):
+                while (await api("GET", points["clip_status"] + "/value"))["value"] != status:
+                    await asyncio.sleep(0.01)
+
+        await write("clip_play", 42)
+        await expect("42:active")
+        await write("clip_cancel", 41)
+        await write("clip_cancel", 42)
+        await expect("42:dismissed")
+        assert player.status_reads == player.calls.count("probe") == 1
+        assert player.clips[-1][1] == {"id": "owned"}
+
+        device.load = [{"success": True}, {"id": ""}]
+        await write("clip_play", 43)
+        await expect("43:load_unknown")
+        await write("clip_cancel", 43)
+        await api("POST", route + "/restart")
+        adapter = get_instance_by_id(instance["id"])
+        await write("clip_play", 43)
+        assert adapter._playback is None
+        device.load = [{"success": True}, {"id": "next"}]
+        device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
+        await write("clip_play", 44)
+        await expect("44:done")
+        assert player.calls.count("loadAudioClip") == 3 and player.calls.count("cancelAudioClip") == 1
+        await api("PATCH", route, {"enabled": False})
+        assert not player.sockets
+    finally:
         await api("DELETE", route, status=204)
         for path in points.values():
             await api("DELETE", path, status=204)

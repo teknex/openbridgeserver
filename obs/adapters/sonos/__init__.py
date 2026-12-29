@@ -1,1 +1,1 @@
-"""Read-only local Sonos player adapter."""
+"""Local Sonos player adapter."""

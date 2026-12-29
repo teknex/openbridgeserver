@@ -389,7 +389,10 @@
         "volume": "Lautstärke (INTEGER, 0–100)",
         "mute": "Stummgeschaltet (BOOLEAN)",
         "group_members": "Gruppenmitglieder (STRING, Player-IDs)",
-        "audio_clip": "AudioClip-Unterstützung (STRING)"
+        "audio_clip": "AudioClip-Unterstützung (STRING)",
+        "clip_play": "Clip starten (INTEGER, neue Anfragenummer)",
+        "clip_cancel": "Clip abbrechen (INTEGER, gleiche Anfragenummer)",
+        "clip_status": "Clip-Status (STRING)"
       },
       "adapterInstanceLabel": "Adapter-Instanz *",
       "selectInstance": "Instanz wählen …",
@@ -923,6 +926,18 @@
         "poll_interval": {
           "title": "Abfrageintervall (Sekunden)",
           "description": "5 bis 3600 Sekunden zwischen Abfragen."
+        },
+        "clip_enabled": {
+          "title": "AudioClip-Wiedergabe erlauben",
+          "description": "Standardmässig aus. Erfordert einen Client, der Wiedergabebefehle nicht wiederholt."
+        },
+        "clip_url": {
+          "title": "Clip-URL",
+          "description": "Vom Player erreichbare HTTP- oder HTTPS-Adresse ohne Zugangsdaten."
+        },
+        "clip_volume": {
+          "title": "Clip-Lautstärke",
+          "description": "Vor dem Aktivieren der Wiedergabe einen Wert von 1 bis 100 setzen."
         }
       },
       "MODBUS_TCP": {

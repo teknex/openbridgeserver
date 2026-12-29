@@ -13,6 +13,11 @@ from obs.models.binding import AdapterBinding
 from tests.sonos_player import CONFIG, OTHER, PLAYER, synthetic_player, until  # noqa: F401
 
 
+async def capability(config):
+    async with SonosAdapter(EventBus(), config.model_dump())._client() as (_, result):
+        return result
+
+
 def binding(metric, **kwargs):
     return AdapterBinding(datapoint_id=uuid.uuid4(), adapter_type="SONOS", direction="SOURCE", config={"metric": metric}, **kwargs)
 
@@ -45,7 +50,7 @@ def test_source_only():
 )
 async def test_capability_requires_explicit_list(player, capabilities, expected):
     player.capabilities = capabilities
-    assert await adapter._audio_clip(SonosConfig(**CONFIG)) == expected
+    assert await capability(SonosConfig(**CONFIG)) == expected
     assert player.calls == ["probe", "getGroups"]
     assert not player.sockets
 
@@ -54,12 +59,12 @@ async def test_capability_checks_id_and_success(player):
     config = SonosConfig(**CONFIG, household_id="Sonos_test")
     player.household = None
     player.websocket_id = OTHER
-    assert await adapter._audio_clip(config) == "unknown"
+    assert await capability(config) == "unknown"
     player.websocket_id = PLAYER
     player.success = False
-    assert await adapter._audio_clip(config) == "unknown"
+    assert await capability(config) == "unknown"
     player.success = True
-    assert await adapter._audio_clip(config) == "supported"
+    assert await capability(config) == "supported"
     assert player.calls == ["getGroups"] * 3
 
 

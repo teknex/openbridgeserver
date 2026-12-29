@@ -389,7 +389,10 @@
         "volume": "Volume (INTEGER, 0–100)",
         "mute": "Muted (BOOLEAN)",
         "group_members": "Group members (STRING, player IDs)",
-        "audio_clip": "AudioClip support (STRING)"
+        "audio_clip": "AudioClip support (STRING)",
+        "clip_play": "Play clip (INTEGER, new request number)",
+        "clip_cancel": "Cancel clip (INTEGER, same request number)",
+        "clip_status": "Clip status (STRING)"
       },
       "adapterInstanceLabel": "Adapter instance *",
       "selectInstance": "Select instance …",
@@ -923,6 +926,18 @@
         "poll_interval": {
           "title": "Poll interval (seconds)",
           "description": "Wait 5 to 3600 seconds between polls."
+        },
+        "clip_enabled": {
+          "title": "Allow AudioClip playback",
+          "description": "Off by default. Requires a client that never retries playback."
+        },
+        "clip_url": {
+          "title": "Clip URL",
+          "description": "HTTP or HTTPS address accessible to the player. Do not include secrets."
+        },
+        "clip_volume": {
+          "title": "Clip volume",
+          "description": "Set 1 to 100 before enabling playback."
         }
       },
       "MODBUS_TCP": {
