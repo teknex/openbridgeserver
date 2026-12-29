@@ -20,6 +20,9 @@ xknx>=4.1,<5         # 4.1: Management.connectionless() for the PA check; majors
 pymodbus[serial]>=3.17.0,<3.18.0
 pyownet>=0.10.0,<1         # OWFS/owserver TCP client; last released 2019, small stable protocol surface
 pysnmp>=7.1.26,<8          # SNMPv1/v2c/v3 adapter; 6.x restructured hlapi paths
+soco>=0.33.4,<0.34          # Sonos local UPnP reads
+sonos-websocket>=0.2.0,<0.3  # Sonos local player capabilities
+aiohttp>=3.14.5,<4           # adapter-owned WebSocket session
 
 # Bounded MP3 validation and decoding
 miniaudio>=1.73,<2

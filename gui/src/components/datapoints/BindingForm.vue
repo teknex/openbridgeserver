@@ -186,6 +186,15 @@
           @snmp-walk="snmpWalk"
         />
 
+      <div v-if="selectedAdapterType === 'SONOS'" class="form-group">
+        <label class="label" for="sonos-metric">{{ $t('adapters.bindingForm.sonos.metric') }}</label>
+        <select id="sonos-metric" v-model="cfg.metric" class="input">
+          <option v-for="metric in SONOS_METRICS" :key="metric" :value="metric">
+            {{ $t(`adapters.bindingForm.sonos.${metric}`) }}
+          </option>
+        </select>
+      </div>
+
       <!-- MESSAGE -->
       <BindingFormMessage
         v-if="selectedAdapterType === 'MESSAGE'"
@@ -408,7 +417,8 @@ const THROTTLE_FACTORS = { ms: 1, s: 1000, min: 60_000, h: 3_600_000 }
 
 // Adapter types that only ever observe values, so the direction select is
 // hidden and SOURCE is forced (see the watcher further down and submit()).
-const DIRECTION_LOCKED_TYPES = ['ANWESENHEITSSIMULATION', 'MESSAGE', 'WEBHOOK']
+const DIRECTION_LOCKED_TYPES = ['ANWESENHEITSSIMULATION', 'MESSAGE', 'WEBHOOK', 'SONOS']
+const SONOS_METRICS = ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip']
 
 const form = reactive({
   adapter_instance_id:  '',
@@ -443,6 +453,7 @@ const VALUE_MAP_PRESETS = [
 const dptAnchor = ref(null)
 
 const cfg = reactive({
+  metric: 'available',
   group_address: '', dpt_id: 'DPT9.001', state_group_address: '', respond_to_read: false, read_interval_s: null,
   address: 0, register_type: 'holding', data_format: 'uint16',
   unit_id: 1, count: 1, scale_factor: 1.0, poll_interval: 1.0,
@@ -1128,7 +1139,7 @@ watch(modbusReadOnly, readOnly => {
 
 // Force direction to SOURCE for adapters that observe values instead of writing.
 watch(selectedAdapterType, type => {
-  if (type === 'ZEITSCHALTUHR' || type === 'MESSAGE' || type === 'WEBHOOK') form.direction = 'SOURCE'
+  if (type === 'ZEITSCHALTUHR' || DIRECTION_LOCKED_TYPES.includes(type)) form.direction = 'SOURCE'
   else if (props.dpSystem) form.direction = 'DEST'
   if (type === 'IOBROKER') {
     activeTab.value = 'conn'
@@ -1457,6 +1468,7 @@ function buildConfig() {
       c.json_key = cfg.json_key.trim()
     return c
   }
+  if (type === 'SONOS') return { metric: cfg.metric }
   if (type === 'WEBHOOK') {
     const c = {
       slug: cfg.slug.trim().toLowerCase(),
@@ -1590,7 +1602,7 @@ async function submit() {
         error.value = t(valueErrorKey); saving.value = false; return
       }
     }
-    const effectiveDirection = ['ANWESENHEITSSIMULATION', 'MESSAGE', 'WEBHOOK'].includes(selectedAdapterType.value) ? 'SOURCE' : form.direction
+    const effectiveDirection = DIRECTION_LOCKED_TYPES.includes(selectedAdapterType.value) ? 'SOURCE' : form.direction
     const throttleMs = form.throttle_value > 0
       ? Math.round(form.throttle_value * THROTTLE_FACTORS[form.throttle_unit]) : null
     let resolvedValueMap = null

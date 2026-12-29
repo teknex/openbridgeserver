@@ -382,6 +382,15 @@
       "saveFailed": "Speichern fehlgeschlagen"
     },
     "bindingForm": {
+      "sonos": {
+        "metric": "Player-Wert",
+        "available": "Erreichbar (BOOLEAN)",
+        "transport": "Wiedergabestatus (STRING)",
+        "volume": "Lautstärke (INTEGER, 0–100)",
+        "mute": "Stummgeschaltet (BOOLEAN)",
+        "group_members": "Gruppenmitglieder (STRING, Player-IDs)",
+        "audio_clip": "AudioClip-Unterstützung (STRING)"
+      },
       "adapterInstanceLabel": "Adapter-Instanz *",
       "selectInstance": "Instanz wählen …",
       "directionLabel": "Richtung *",
@@ -898,6 +907,24 @@
       }
     },
     "schema": {
+      "SONOS": {
+        "host": {
+          "title": "IPv4-Adresse",
+          "description": "Lokale Adresse des Players."
+        },
+        "player_id": {
+          "title": "Player-ID",
+          "description": "Stabile RINCON_…-Kennung des Players. Bei einem anderen Player an dieser Adresse werden die Werte ungültig."
+        },
+        "household_id": {
+          "title": "Sonos-Haushalts-ID",
+          "description": "Optional. Vollständige ID für die AudioClip-Abfrage, falls der Player sie nicht automatisch liefert."
+        },
+        "poll_interval": {
+          "title": "Abfrageintervall (Sekunden)",
+          "description": "5 bis 3600 Sekunden zwischen Abfragen."
+        }
+      },
       "MODBUS_TCP": {
         "serialize_reads": {
           "title": "Lesezugriffe serialisieren",
@@ -1367,6 +1394,8 @@
       }
     },
     "statusDetail": {
+      "sonosPlayerMismatch": "Player-ID stimmt nicht mit der konfigurierten Adresse überein.",
+      "sonosReadFailed": "Player-Status konnte nicht gelesen werden.",
       "connected": "Verbunden",
       "connectedTo": "Verbunden mit {host}:{port}",
       "connectedHa": "Verbunden mit HA {version}",
@@ -1417,6 +1446,8 @@
       "streamSourceUnreachable": "Nicht erreichbar: {error}"
     },
     "testResult": {
+      "sonosPlayerMismatch": "Player-ID stimmt nicht mit der konfigurierten Adresse überein.",
+      "sonosReadFailed": "Player-Status konnte nicht gelesen werden.",
       "typeNotRegistered": "Adapter-Typ '{type}' nicht registriert",
       "configError": "Konfigurationsfehler: {error}",
       "configValidationError": "Konfigurations-Validierungsfehler: {error}",

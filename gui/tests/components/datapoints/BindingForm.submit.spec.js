@@ -5,6 +5,7 @@ let createBinding
 let updateBinding
 
 const ALL_INSTANCES = [
+  { id: 'sonos-1',  name: 'Sonos Test',        adapter_type: 'SONOS' },
   { id: 'mqtt-1',   name: 'MQTT Test',         adapter_type: 'MQTT' },
   { id: 'knx-1',    name: 'KNX Test',           adapter_type: 'KNX' },
   { id: 'modbus-1', name: 'Modbus Test',         adapter_type: 'MODBUS_TCP' },
@@ -70,6 +71,37 @@ async function submit(wrapper) {
   await wrapper.find('form').trigger('submit')
   await flushPromises()
 }
+
+describe('BindingForm — Sonos', () => {
+  it('offers the six player metrics and forces SOURCE after selecting a writable adapter', async () => {
+    const w = await mountForm({ dpDataType: 'STRING' })
+    await selectInstance(w, 'mqtt-1')
+    await w.find('[data-testid="select-direction"]').setValue('DEST')
+    await selectInstance(w, 'sonos-1')
+    expect(w.find('option[value="DEST"]').exists()).toBe(false)
+    const select = w.get('#sonos-metric')
+    expect(select.findAll('option').map(o => o.element.value)).toEqual([
+      'available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip',
+    ])
+    await select.setValue('audio_clip')
+    await submit(w)
+    expect(createBinding).toHaveBeenCalledWith('dp-1', expect.objectContaining({
+      adapter_instance_id: 'sonos-1', direction: 'SOURCE', config: { metric: 'audio_clip' },
+    }))
+    w.unmount()
+  })
+
+  it('keeps the bound metric when editing', async () => {
+    const w = await mountForm({ initial: {
+      id: 'b1', adapter_type: 'SONOS', adapter_instance_id: 'sonos-1',
+      direction: 'SOURCE', config: { metric: 'volume' }, enabled: true,
+    } })
+    expect(w.get('#sonos-metric').element.value).toBe('volume')
+    await submit(w)
+    expect(updateBinding.mock.calls[0][2].config).toEqual({ metric: 'volume' })
+    w.unmount()
+  })
+})
 
 // ─── MQTT submit ──────────────────────────────────────────────────────────────
 

@@ -176,6 +176,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     import obs.adapters.mqtt.adapter
     import obs.adapters.onewire.adapter
     import obs.adapters.snmp.adapter
+    import obs.adapters.sonos.adapter
     import obs.adapters.webhook.adapter
     import obs.adapters.zeitschaltuhr.adapter  # noqa: F401
 

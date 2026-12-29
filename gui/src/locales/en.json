@@ -382,6 +382,15 @@
       "saveFailed": "Save failed"
     },
     "bindingForm": {
+      "sonos": {
+        "metric": "Player metric",
+        "available": "Available (BOOLEAN)",
+        "transport": "Transport state (STRING)",
+        "volume": "Volume (INTEGER, 0–100)",
+        "mute": "Muted (BOOLEAN)",
+        "group_members": "Group members (STRING, player IDs)",
+        "audio_clip": "AudioClip support (STRING)"
+      },
       "adapterInstanceLabel": "Adapter instance *",
       "selectInstance": "Select instance …",
       "directionLabel": "Direction *",
@@ -898,6 +907,24 @@
       }
     },
     "schema": {
+      "SONOS": {
+        "host": {
+          "title": "IPv4 address",
+          "description": "Local address of the player."
+        },
+        "player_id": {
+          "title": "Player ID",
+          "description": "Stable RINCON_… identifier of the player. A different player at this address invalidates the readings."
+        },
+        "household_id": {
+          "title": "Sonos household ID",
+          "description": "Optional. Full ID for AudioClip checks if the player does not supply it automatically."
+        },
+        "poll_interval": {
+          "title": "Poll interval (seconds)",
+          "description": "Wait 5 to 3600 seconds between polls."
+        }
+      },
       "MODBUS_TCP": {
         "serialize_reads": {
           "title": "Serialize reads",
@@ -1367,6 +1394,8 @@
       }
     },
     "statusDetail": {
+      "sonosPlayerMismatch": "Player ID does not match the configured address.",
+      "sonosReadFailed": "Could not read player state.",
       "connected": "Connected",
       "connectedTo": "Connected to {host}:{port}",
       "connectedHa": "Connected to HA {version}",
@@ -1417,6 +1446,8 @@
       "streamSourceUnreachable": "Unreachable: {error}"
     },
     "testResult": {
+      "sonosPlayerMismatch": "Player ID does not match the configured address.",
+      "sonosReadFailed": "Could not read player state.",
       "typeNotRegistered": "Adapter type '{type}' not registered",
       "configError": "Configuration error: {error}",
       "configValidationError": "Configuration validation error: {error}",

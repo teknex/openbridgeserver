@@ -50,6 +50,7 @@ EXPECTED_USER_BINDING_DELEGATION = {
     "MQTT": True,
     "ONEWIRE": False,
     "SNMP": False,
+    "SONOS": False,
     "WEBHOOK": True,
     "ZEITSCHALTUHR": False,
 }
