@@ -192,7 +192,9 @@ class SonosAdapter(AdapterBase):
                 return
             if not await self._claim_play(value, cancel=metric == "clip_cancel"):
                 return
-            if not self._playback or self._playback.done():
+            # The previous task may still be notifying a terminal-status
+            # subscriber that is submitting this very request.
+            if self._request is None:
                 self._request = ClipRequest(value, self._publish_clip)
                 self._playback = asyncio.create_task(self._play(self._request), name=f"sonos-clip-{self._instance_id}")
                 return
@@ -223,11 +225,12 @@ class SonosAdapter(AdapterBase):
     async def _stop_clip(self) -> None:
         async with self._commands:
             playback = self._playback
-            self._request = None
             if playback:
                 playback.cancel()
         if playback:
             await asyncio.gather(playback, return_exceptions=True)
+            if self._playback is playback:
+                self._request = None  # Also covers cancellation before the task started.
 
     async def _publish_clip(self, number: int, status: str) -> None:
         self._clip_status = f"{number}:{status}"

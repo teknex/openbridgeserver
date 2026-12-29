@@ -412,3 +412,75 @@ async def test_future_cancellations_are_exact_and_preserve_ownership(rig, player
     assert [event for event in events if event.endswith(":done")] == ["2:done", "4:done", "10:done"]
     assert player.calls.count("loadAudioClip") == 4 and player.calls.count("cancelAudioClip") == 1
     assert (await database.get_db().fetchone(pending))[0] == 0
+
+
+async def test_contradictory_load_cannot_grant_ownership(rig, player):
+    instance, play, cancel, device, events = rig
+    device.load = [{"success": True, "response": "cancelAudioClip"}, {"id": "foreign"}]
+    device.after_load = (snapshot(("foreign", "ACTIVE")),)
+    device.after_cancel = (snapshot(("foreign", "DISMISSED")),)
+    await instance.write(play, 1)
+    await until(lambda: events[-1:] in (["1:load_unknown"], ["1:active"]))
+    await instance.write(cancel, 1)
+    await finish(instance)
+    assert player.calls.count("loadAudioClip") == 1 and "cancelAudioClip" not in player.calls
+    assert events == ["1:load_unknown"]
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_contradictory_cancel_keeps_matching_event(rig, player, success):
+    instance, play, cancel, device, events = rig
+    device.load = [{"success": True, "response": "loadAudioClip"}, {"id": "owned"}]
+    device.cancel = [{"success": success, "response": "loadAudioClip"}, {}]
+    await instance.write(play, 1)
+    await until(lambda: events[-1:] == ["1:active"])
+    await instance.write(cancel, 1)
+    await finish(instance)
+    assert events[2:] == ["1:cancel_unknown", "1:dismissed"]
+    assert player.calls.count("cancelAudioClip") == 1
+
+
+@pytest.mark.parametrize("target", ["owned", "foreign"])
+async def test_cancel_at_status_deadline(rig, player, monkeypatch, target):
+    instance, play, cancel, device, events = rig
+    # The status deadline expires first, interrupting the client's reply wait.
+    monkeypatch.setattr(clips, "_STATUS_TIMEOUT", 0.3)
+    device.cancel = None
+    device.before_cancel = (snapshot((target, "DISMISSED")),)
+    device.after_cancel = ()
+    await instance.write(play, 1)
+    await until(lambda: events[-1:] == ["1:active"])
+    await instance.write(cancel, 1)
+    await finish(instance)
+    assert events[2:] == (["1:cancel_unknown", "1:dismissed"] if target == "owned" else ["1:cancel_unknown"])
+    assert player.calls.count("cancelAudioClip") == 1 and not player.sockets
+
+
+@pytest.mark.parametrize("terminal", ["done", "status_unknown"])
+async def test_terminal_subscriber_can_start_next_clip(rig, player, terminal):
+    instance, play, cancel, device, events = rig
+    if terminal == "done":
+        device.after_load = (snapshot(("owned", "ACTIVE"), ("owned", "DONE")),)
+
+    async def start_next(event):
+        if event.value == f"1:{terminal}":
+            device.load = [{"success": True}, {"id": "second"}]
+            device.after_load = (snapshot(("second", "ACTIVE")),)
+            device.after_cancel = (snapshot(("second", "DISMISSED")),)
+            await instance.write(play, 2)
+
+    instance._bus.subscribe(DataValueEvent, start_next)
+    await instance.write(play, 1)
+    if terminal == "done":
+        await finish(instance)
+    else:
+        # A binding reload drains the old task. Its cleanup must leave the
+        # subscriber's explicitly requested second clip cancellable.
+        await until(lambda: events[-1:] == ["1:active"])
+        await instance.reload_bindings(instance.get_bindings())
+    await until(lambda: events[-1:] in (["2:busy"], ["2:active"]))
+    assert events == ["1:accepted", "1:active", f"1:{terminal}", "2:accepted", "2:active"]
+    await instance.write(cancel, 2)
+    await finish(instance)
+    assert player.calls.count("loadAudioClip") == 2 and player.clips[-1][1] == {"id": "second"}
+    assert events[-1] == "2:dismissed"

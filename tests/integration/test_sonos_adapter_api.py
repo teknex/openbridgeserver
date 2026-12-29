@@ -159,7 +159,11 @@ async def test_clip_commands_through_datapoints(api, player):
         device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
         await write("clip_play", 45)
         await expect("45:done")
-        assert player.calls.count("loadAudioClip") == 3 and player.calls.count("cancelAudioClip") == 1
+        device.load = [{"success": True, "response": "cancelAudioClip"}, {"id": "foreign"}]
+        await write("clip_play", 46)
+        await expect("46:load_unknown")
+        await write("clip_cancel", 46)
+        assert player.calls.count("loadAudioClip") == 4 and player.calls.count("cancelAudioClip") == 1
         await api("PATCH", route, {"enabled": False})
         assert not player.sockets
     finally:

@@ -86,6 +86,9 @@ class ClipRequest:
 
         self.failure = "load_unknown"
         header, data = await client.play_clip(url, volume=volume)
+        # The client validates command and scope but some replies use response.
+        if header.get("response", "loadAudioClip") != "loadAudioClip":
+            return "load_unknown"
         if header["success"] is False:
             return "rejected"
         clip_id = data["id"]  # validated by the non-replaying client
@@ -93,10 +96,12 @@ class ClipRequest:
             return "load_unknown"
         self.failure = "status_unknown"
         await self.publish(self.number, "accepted")
-        async with asyncio.timeout(_STATUS_TIMEOUT):
-            return await self._watch(client, socket, clip_id)
+        return await self._watch(client, socket, clip_id)
 
     async def _watch(self, client: SonosWebsocket, socket: StatusSocket, clip_id: str) -> str:
+        # Bound all waits by one deadline. A timeout during cancel must still
+        # let us process events already read while waiting for its reply.
+        deadline = asyncio.get_running_loop().time() + _STATUS_TIMEOUT
         active = cancelled = False
         while True:
             for key, status in socket.events:
@@ -108,20 +113,24 @@ class ClipRequest:
                 if status in _TERMINAL:
                     return "done_without_active" if status == "DONE" and not active else status.lower()
             socket.events.clear()
-            if cancelled:
-                await socket.next_event()
-            elif self.cancel.is_set():
+            if not cancelled and self.cancel.is_set():
                 cancelled = True
                 self.failure = "cancel_unknown"
+                acknowledgement = "cancel_unknown"
                 try:
-                    header, _ = await client.cancel_clip(clip_id)
-                except SonosWebsocketError:
-                    # Even a lost reply can follow a matching terminal event.
+                    async with asyncio.timeout_at(deadline):
+                        header, _ = await client.cancel_clip(clip_id)
+                except (SonosWebsocketError, TimeoutError):
                     if not socket.events:
                         return "cancel_unknown"
-                    await self.publish(self.number, "cancel_unknown")
                 else:
-                    self.failure = "status_unknown"
-                    await self.publish(self.number, "cancel_accepted" if header["success"] else "cancel_rejected")
+                    if header.get("response", "cancelAudioClip") == "cancelAudioClip":
+                        self.failure = "status_unknown"
+                        acknowledgement = "cancel_accepted" if header["success"] else "cancel_rejected"
+                await self.publish(self.number, acknowledgement)
             else:
-                await socket.wait_or_cancel(self.cancel)
+                async with asyncio.timeout_at(deadline):
+                    if cancelled:
+                        await socket.next_event()
+                    else:
+                        await socket.wait_or_cancel(self.cancel)

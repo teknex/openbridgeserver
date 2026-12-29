@@ -98,11 +98,16 @@ to avoid accumulating unused future numbers.
   busy or ineligible player yields `skipped`. A load refusal yields `rejected`.
 - `accepted` confirms the load reply. Matching events yield `active` and
   `done`, `done_without_active`, `error`, `interrupted` or `dismissed`.
-- Cancelling an existing request before sending yields `cancelled_before_load`. During loading,
-  OBS waits for the returned clip ID. Only that ID can be cancelled, once.
+  A subscriber can submit the next request immediately on `done`.
+- Cancelling an existing request before sending yields `cancelled_before_load`.
+  During loading, OBS waits for the returned clip ID. Only that ID can be
+  cancelled, once.
   `cancel_accepted` and `cancel_rejected` describe the reply. Only a matching
   `dismissed` event confirms dismissal.
 - `load_unknown` or `cancel_unknown` means a command may have taken effect.
+  OBS treats a reply naming the wrong command as unknown and never uses
+  a clip ID from such a reply. A matching `dismissed` event can follow
+  `cancel_unknown` even if the reply timed out.
   A missing terminal event after 60 seconds or a lost subscription yields
   `status_unknown`. OBS never retries or switches to ordinary playback.
   Reloading bindings, disabling or restarting closes the socket and drops
