@@ -149,14 +149,16 @@ async def test_clip_commands_through_datapoints(api, player):
         await write("clip_play", 43)
         await expect("43:load_unknown")
         await write("clip_cancel", 43)
+        await write("clip_cancel", 44)
         await api("POST", route + "/restart")
         adapter = get_instance_by_id(instance["id"])
         await write("clip_play", 43)
+        await write("clip_play", 44)
         assert adapter._playback is None
         device.load = [{"success": True}, {"id": "next"}]
         device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
-        await write("clip_play", 44)
-        await expect("44:done")
+        await write("clip_play", 45)
+        await expect("45:done")
         assert player.calls.count("loadAudioClip") == 3 and player.calls.count("cancelAudioClip") == 1
         await api("PATCH", route, {"enabled": False})
         assert not player.sockets

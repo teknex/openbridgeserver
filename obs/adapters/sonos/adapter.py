@@ -187,24 +187,38 @@ class SonosAdapter(AdapterBase):
                 raise PermissionError("Sonos command disabled")
             if type(value) is not int or not 0 < value < 2**53:
                 raise ValueError("Expected a positive integer request number")
-            if metric == "clip_cancel":
-                if self._request and self._request.number == value:
-                    self._request.cancel.set()
+            if metric == "clip_cancel" and self._request and self._request.number == value:
+                self._request.cancel.set()
                 return
-            # Claim before any device I/O, even for a busy player. A replay after
-            # a timeout, binding reload or restart must never become a new load.
-            claimed = await get_db().execute_and_commit(
-                "INSERT INTO app_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
-                "WHERE CAST(app_settings.value AS INTEGER) < CAST(excluded.value AS INTEGER)",
-                (f"sonos.last_request.{self._instance_id}", str(value)),
-            )
-            if not claimed.rowcount:
+            if not await self._claim_play(value, cancel=metric == "clip_cancel"):
                 return
             if not self._playback or self._playback.done():
                 self._request = ClipRequest(value, self._publish_clip)
                 self._playback = asyncio.create_task(self._play(self._request), name=f"sonos-clip-{self._instance_id}")
                 return
         await self._publish_clip(value, "busy")
+
+    async def _claim_play(self, number: int, *, cancel: bool) -> bool:
+        """Remember early cancels without advancing the play sequence for unrelated requests."""
+        db = get_db()
+        last = f"sonos.last_request.{self._instance_id}"
+        prefix = f"sonos.cancelled.{self._instance_id}."
+        # Fixed width keeps the SQLite key range in numeric order up to 2**53 - 1.
+        key = f"{prefix}{number:016d}"
+        async with db.transaction():
+            row = await db.fetchone("SELECT value FROM app_settings WHERE key = ?", (last,))
+            if row and number <= int(row["value"]):
+                return False
+            if cancel:
+                await db.execute("INSERT OR IGNORE INTO app_settings(key, value) VALUES (?, '1')", (key,))
+                return False
+            if await db.fetchone("SELECT 1 FROM app_settings WHERE key = ?", (key,)):
+                return False
+            # Commit before device I/O, even when busy. The play sequence now
+            # rejects every lower number, so their individual records can go.
+            await db.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)", (last, str(number)))
+            await db.execute("DELETE FROM app_settings WHERE key BETWEEN ? AND ?", (prefix, key))
+            return True
 
     async def _stop_clip(self) -> None:
         async with self._commands:

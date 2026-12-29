@@ -360,3 +360,55 @@ async def test_cancel_during_ambiguous_second_load_never_uses_previous_id(rig, p
     await finish(instance)
     assert events[-1] == "2:load_unknown"
     assert player.calls.count("loadAudioClip") == 2 and "cancelAudioClip" not in player.calls
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_cancel_before_play_survives_restart(rig, player, restart):
+    instance, play, cancel, device, events = rig
+    device.after_load = (snapshot(("owned", "ACTIVE"), ("owned", "DONE")),)
+    await instance.write(cancel, 42)
+    if restart:
+        bindings = instance.get_bindings()
+        await instance.disconnect()
+        db = database.get_db()
+        await db.disconnect()
+        await db.connect()
+        instance = SonosAdapter(instance._bus, CLIP_CONFIG, instance_id=instance._instance_id)
+        await instance.reload_bindings(bindings)
+        await instance.connect()
+    try:
+        await instance.write(play, 42)
+        if instance._playback:
+            await finish(instance)
+        assert player.calls.count("loadAudioClip") == 0
+        assert not player.clips
+        await instance.write(play, 43)
+        await finish(instance)
+        assert events[-3:] == ["43:accepted", "43:active", "43:done"]
+        await instance.write(play, 42)
+        assert player.calls.count("loadAudioClip") == 1
+    finally:
+        await instance.disconnect()
+
+
+async def test_future_cancellations_are_exact_and_preserve_ownership(rig, player):
+    instance, play, cancel, device, events = rig
+    await instance.write(play, 1)
+    await until(lambda: events[-1:] == ["1:active"])
+    for number in (9, 3, 9):
+        await instance.write(cancel, number)
+    pending = "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'sonos.cancelled.%'"
+    assert (await database.get_db().fetchone(pending))[0] == 2
+    await instance.write(play, 9)
+    assert events[-1] == "1:active"
+    await instance.write(cancel, 1)
+    await finish(instance)
+    assert events[-1] == "1:dismissed"
+    assert player.clips[-1][1] == {"id": "owned"}
+    device.after_load = (snapshot(("owned", "ACTIVE"), ("owned", "DONE")),)
+    for number in (2, 3, 4, 9, 10):
+        await instance.write(play, number)
+        await finish(instance)
+    assert [event for event in events if event.endswith(":done")] == ["2:done", "4:done", "10:done"]
+    assert player.calls.count("loadAudioClip") == 4 and player.calls.count("cancelAudioClip") == 1
+    assert (await database.get_db().fetchone(pending))[0] == 0

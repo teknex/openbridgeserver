@@ -80,12 +80,25 @@ old numbers across restarts. A new number during playback yields `busy`
 and consumes that number. Nothing gets queued. Use a fresh number for a
 deliberate new request. A successful datapoint write only submits a request.
 
+If cancel arrives before play, OBS remembers the exact number for that
+instance in SQLite. A later play with that number is ignored silently,
+even after a restart with the same database and instance ID. For example,
+cancelling 9 while 1 is active leaves 1 running and still allows 2.
+The cancellation and any delayed play for 9 leave the play sequence and
+current status unchanged.
+
+Each distinct cancelled number above the highest consumed play number
+uses one row. Repeated cancellations share that row. OBS removes the row
+once a higher play number makes it redundant. There is no time expiry or
+fixed eviction limit. Only cancel numbers actually issued by your caller
+to avoid accumulating unused future numbers.
+
 - OBS checks identity, solo membership, mute and capability afresh. It
   subscribes and checks the initial status before loading. An uncertain,
   busy or ineligible player yields `skipped`. A load refusal yields `rejected`.
 - `accepted` confirms the load reply. Matching events yield `active` and
   `done`, `done_without_active`, `error`, `interrupted` or `dismissed`.
-- Cancellation before sending yields `cancelled_before_load`. During loading,
+- Cancelling an existing request before sending yields `cancelled_before_load`. During loading,
   OBS waits for the returned clip ID. Only that ID can be cancelled, once.
   `cancel_accepted` and `cancel_rejected` describe the reply. Only a matching
   `dismissed` event confirms dismissal.
