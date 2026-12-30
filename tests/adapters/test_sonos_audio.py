@@ -126,17 +126,24 @@ async def test_cancel_before_delivery_only_blocks_target(rig):
     rig.device.after_load = (snapshot(("owned", "DONE")),)
     await rig.cancel(2)
     assert rig.saved[-1]["phase"] == "cancelled_before_load" and rig.saved[-1]["op"] == "cancel"
-    await rig.send(rig.request(1))
-    await until(lambda: not rig.adapter.audio.tasks)
-    assert rig.saved[-1]["phase"] == "done_without_active"
+    first = rig.request(1)
     delayed = rig.request(2)
     for _ in range(2):
         await rig.send(delayed)
         assert rig.saved[-1]["reason"] == "cancelled" and rig.saved[-1]["number"] is None
-    await rig.send(rig.request(3))
+    await rig.send(first)
+    await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["phase"] == "done_without_active"
+    await rig.send(rig.request(3, volume=25))
     await until(lambda: not rig.adapter.audio.tasks)
     assert rig.saved[-1]["phase"] == "done_without_active" and rig.saved[-1]["number"] == 2
-    assert rig.loads == [23, 23] and "cancelAudioClip" not in rig.player.calls
+    assert rig.loads == [23, 25] and "cancelAudioClip" not in rig.player.calls
+
+    warning = rig.request(1, "B")
+    await rig.send(rig.request(2, "B", priority=10, volume=27))
+    await until(lambda: not rig.adapter.audio.tasks)
+    await rig.send(warning)
+    assert rig.saved[-1]["reason"] == "superseded" and rig.loads == [23, 25, 27]
 
 
 async def test_duplicate_early_close_and_supersession(rig):

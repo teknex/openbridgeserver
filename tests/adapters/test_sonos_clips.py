@@ -3,7 +3,6 @@
 import asyncio
 
 import pytest
-from pydantic import ValidationError
 from sonos_websocket import exception
 
 from obs.adapters.sonos import adapter
@@ -16,8 +15,7 @@ from tests.sonos_player import CONFIG, OTHER, snapshot, synthetic_player, until 
 def test_read_only_client(monkeypatch):
     monkeypatch.delattr(exception, "SonosCommandOutcomeUnknown", raising=False)
     assert SonosConfig(**CONFIG).playback == "read"
-    with pytest.raises(ValidationError, match="never retries"):
-        SonosConfig(**CONFIG, playback="native")
+    assert not adapter.playback_available()
 
 
 @pytest.mark.parametrize("early", [True, False])

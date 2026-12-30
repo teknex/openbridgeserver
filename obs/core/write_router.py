@@ -189,9 +189,6 @@ class WriteRouter:
             logger.warning("Write request for non-writable DataPoint %s — ignored", dp_id)
             return
 
-        if any(_row_value(row, "adapter_type") == "SONOS" for row in active_rows):
-            # MQTT /set may be retained and has no live-intent provenance.
-            return
         dt = DataTypeRegistry.get(dp.data_type)
         payload_value, payload_was_json = _unwrap_mqtt_set_payload(raw_payload)
         if dt.name == "UNKNOWN":

@@ -39,6 +39,10 @@ Nach Abschluss erneut mit Nummer 2 und eigener Frist auslösen. Bei erneuter Zus
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
+Wird A/2 vor der Zustellung abgebrochen, bleiben A/1 und A/3 auch bei zweifacher Zustellung von A/2 möglich. Hat A/3 eine frühere Warnung überholt, bleibt diese gesperrt.
+
+Bei `session_full` beendet OBS noch laufende Aufträge. Abbruch und Schließen sind mit der ursprünglichen Sitzung weiter möglich. Die neue Sitzung aus `audio_ready` nur für neue Auslöser verwenden. Bei `occupied` prüfen, was bereits läuft. OBS lässt fremde Wiedergaben unangetastet.
+
 ### Jede Rückmeldung prüfen
 
 Vor dem Senden Player, Sitzung, Folge, Nummer und Vorgang festhalten. Überlappende Aufträge getrennt verfolgen. Eine Sekunde auf eine passende Antwort über `audio_status` warten. Auch eine Ablehnung zählt. Antwortet nur B/1, einmal vor der fehlenden Antwort für A/1 warnen. Einen Abbruch auch bei offenen Antworten sofort senden. Bei spätem Abbruch meldet `op=cancel` das bekannte Ergebnis. Eine abgeschlossene oder ungeklärte Wiedergabe gilt dadurch nicht als vorzeitig verhindert.

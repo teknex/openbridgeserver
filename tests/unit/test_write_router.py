@@ -957,3 +957,31 @@ async def test_clear_type_mismatch_noops_when_registry_has_no_clearer():
     router._registry = SimpleNamespace()
 
     await router._clear_type_mismatch(uuid.uuid4())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+async def test_mqtt_set_routes_past_sonos_readings_but_never_to_sonos_commands(monkeypatch, shared):
+    dp = uuid.uuid4()
+    dest = _row(datapoint_id=str(dp), config='{"topic":"test/level"}')
+    reading = _row(datapoint_id=str(dp), adapter_type="SONOS", direction="SOURCE", config='{"metric":"volume"}')
+    rows = [dest, reading] if shared else [dest]
+
+    async def fetch(sql, args):
+        return [r for r in rows if r["direction"] != "SOURCE"] if "direction IN" in sql else rows
+
+    sink = _FakeInstance()
+    player = _FakeInstance()
+    monkeypatch.setitem(adapter_registry._instances, dest["adapter_instance_id"], sink)
+    monkeypatch.setitem(adapter_registry._instances, reading["adapter_instance_id"], player)
+    point = SimpleNamespace(name="level", data_type="INTEGER")
+    router = WriteRouter(SimpleNamespace(fetchall=fetch), {dp: point})
+    await router.handle(dp, "24")
+    assert sink.writes == [24] and not player.writes
+
+    point.data_type = "STRING"
+    for metric in ("audio_request", "audio_cancel"):
+        rows[:] = [reading | {"direction": "DEST", "config": '{"metric":"' + metric + '"}'}]
+        await router.handle(dp, "synthetic")
+        assert not player.writes
+    await router.handle_value_event(DataValueEvent(dp, "live", "good", "api"))
+    assert player.writes == ["live"]

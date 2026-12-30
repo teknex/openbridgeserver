@@ -92,7 +92,9 @@ class ClipRequest:
         socket.events.clear()
         return previous
 
-    async def play(self, client: SonosWebsocket, player: str, url: str, volume: int, *, before_load, record, timeout: float, finish_at: float) -> str:
+    async def play(
+        self, client: SonosWebsocket, player: str, url: str, volume: int, *, before_load, final_check, record, timeout: float, finish_at: float
+    ) -> str:
         socket = client.ws
         previous = await self.inspect_slot(client, player)
         if previous is None or client.ws is not socket:
@@ -100,12 +102,32 @@ class ClipRequest:
         if self.cancel.is_set():
             return "cancelled_before_load"
 
-        if refusal := await before_load():
+        # Keep a single reader on the subscription during SQLite and SOAP
+        # waits. Join it before the client takes over reading the load reply.
+        finished = asyncio.Event()
+
+        async def observe():
+            while not finished.is_set():
+                await socket.wait_or_cancel(finished)
+
+        # A broken subscription must not cancel a committing reservation.
+        # Let before_load record ownership first so cleanup can clear it.
+        reader = asyncio.create_task(observe())
+        try:
+            refusal = await before_load()
+        finally:
+            finished.set()
+            await reader
+        if refusal:
             return refusal
-        if self.cancel.is_set():
-            return "cancelled_before_load"
+        if any(state not in _TERMINAL for _, state in socket.events):
+            return "occupied"
+        previous.update(socket.events)
+        socket.events.clear()
         if client.ws is not socket or socket.closed:
             return "skipped"
+        if refusal := final_check():
+            return refusal
         self.sent = True
         self.failure = "load_unknown"
         header, data = await client.play_clip(url, volume=volume)

@@ -67,6 +67,10 @@ async def effect(player, owner, number, phase, clip=None):
         args = (player, owner, number)
         match = "WHERE player=? AND instance=? AND number=?"
         if phase:
+            # An immediate disarm may already have advanced the worker to
+            # cancelling while the control waited for the allocation lock.
+            if phase == "cancel_requested":
+                match += " AND phase <> 'cancelling'"
             await db.execute("UPDATE sonos_effects SET phase=?,clip=coalesce(?,clip) " + match, (phase, clip, *args))
         else:
             await db.execute("DELETE FROM sonos_effects " + match, args)

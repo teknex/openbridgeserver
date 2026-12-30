@@ -12,12 +12,15 @@ from .contract import METRICS, validate
 
 
 async def check_writer(db, owner, config, enabled):
-    from .adapter import SonosConfig
+    from .adapter import SonosConfig, playback_available
 
     try:
         cfg = SonosConfig.model_validate(config)
         if not enabled or cfg.playback == "read":
             return
+        # Disabling a saved writer must still work if its client disappeared.
+        if not playback_available():
+            raise ValueError("AudioClip requires a non-replaying client")
         rows = await db.fetchall("SELECT config FROM adapter_instances WHERE adapter_type='SONOS' AND enabled=1 AND id<>?", (owner,))
         for row in rows:
             other = json.loads(row["config"])

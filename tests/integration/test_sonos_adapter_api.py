@@ -351,3 +351,29 @@ async def test_retired_commands_and_partial_import(api, player):
         await api("DELETE", route, status=204)
         await api("DELETE", path, status=204)
         await api("DELETE", "adapters/instances/" + reader, status=204)
+
+
+@pytest.mark.parametrize("include_config", [True, False])
+async def test_disabled_without_playback_client(api, player, monkeypatch, include_config):
+    from obs.adapters.sonos import adapter
+
+    payload = {"name": "Missing client", "adapter_type": "SONOS", "config": CONFIG | {"playback": "native"}, "enabled": True}
+    inst = await api("POST", "adapters/instances", payload, 201)
+    route = "adapters/instances/" + inst["id"]
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "exception", None)
+            body = {"enabled": False}
+            if include_config:
+                body["config"] = inst["config"]
+            result = await api("PATCH", route, body)
+            assert not result["enabled"] and result["config"] == inst["config"]
+            assert get_instance_by_id(inst["id"]) is None
+            await api("PATCH", route, {"enabled": True}, 422)
+            await api("POST", "adapters/instances", payload, 422)
+            await api("PATCH", route, {"enabled": False, "config": inst["config"] | {"volume_limit": 0}}, 422)
+            assert not (await api("GET", route))["enabled"]
+        assert (await api("PATCH", route, {"enabled": True}))["enabled"]
+        assert not player.clips
+    finally:
+        await api("DELETE", route, status=204)

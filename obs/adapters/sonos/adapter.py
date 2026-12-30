@@ -14,7 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import aiohttp
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 try:
     from soco import SoCo
@@ -51,11 +51,10 @@ class SonosConfig(BaseModel):
     playback: Literal["read", "native"] = "read"
     volume_limit: int = Field(default=30, ge=1, le=100, strict=True)
 
-    @model_validator(mode="after")
-    def validate_playback(self):
-        if self.playback != "read" and not hasattr(exception, "SonosCommandOutcomeUnknown"):
-            raise ValueError("AudioClip requires a sonos-websocket client that never retries playback")
-        return self
+
+def playback_available() -> bool:
+    """The playback client must distinguish lost replies and never retry a command."""
+    return hasattr(exception, "SonosCommandOutcomeUnknown")
 
 
 class PlayerMismatch(Exception):
@@ -128,7 +127,7 @@ class SonosAdapter(AdapterBase):
         super().__init__(event_bus, config, **kwargs)
         self.dependency = "" if SoCo else "soco"
         config = self._config
-        if not hasattr(exception, "SonosCommandOutcomeUnknown") and config.get("playback") == "native":
+        if not playback_available() and config.get("playback") == "native":
             self.dependency = "websocket"
             config = {**config, "playback": "read"}
         self._cfg = SonosConfig.model_validate(config)
@@ -170,7 +169,7 @@ class SonosAdapter(AdapterBase):
             return "recovery"
         if not self.admitting:
             return "bindings"
-        if self.audio.active or self.audio.replacement:
+        if self.audio.full or self.audio.active or self.audio.replacement:
             return "busy"
         if self._state["mute"]:
             return "muted"
@@ -265,8 +264,8 @@ class SonosAdapter(AdapterBase):
         self.audio.inhibit()
 
     async def quiesce(self):
+        self.begin_shutdown()
         async with self._commands:
-            self.admitting = False
             self.confirmation = uuid.uuid4().hex
         await self.audio.stop()
         self.audio = Announcements(self)

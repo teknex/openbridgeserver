@@ -39,6 +39,10 @@ After completion press again with order 2 and its own deadline. Redelivery repea
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
+If you cancel A/2 before delivery, even two copies of A/2 leave A/1 and A/3 eligible. Once A/3 supersedes an earlier warning, that warning stays skipped.
+
+If you see `session_full`, OBS is finishing existing work. You can still cancel or close it using the original session. Wait for the new session in `audio_ready` and use it only for fresh triggers. For `occupied`, check what else is playing. OBS leaves other audio alone.
+
 ### Check each receipt
 
 Remember the player, session, episode, order and operation before sending. Track overlapping events independently. Wait up to one second for a matching response on `audio_status`. A refusal counts as a response. If only B/1 answers, warn once for A/1. Send disarm immediately even while waiting. A late cancel reports the known outcome with `op=cancel`. It cannot turn a finished or uncertain play into an early cancellation.

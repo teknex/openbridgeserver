@@ -69,6 +69,13 @@ if missing. Disarm immediately even with other receipts pending. A late
 cancel echoes the known outcome under its own operation. Never infer
 silence from acceptance or replay a missing reply.
 
+A targeted cancellation before delivery excludes just that order. Its
+later delivery cannot supersede an earlier order. A newer stage that was
+not cancelled in advance still excludes older warnings. At the session
+limit OBS rejects new plays with `session_full`. Existing jobs retain their
+scoped controls until they finish. Use the next session from `audio_ready`
+only for fresh triggers.
+
 See the [caller example](../../../help/en/adapters/sonos.md#sonos-example),
 [wire schema](contract.py) and [saved sheet fixture](../../../tests/sonos_sheet.py).
 The fixture exercises overlapping waits, save and clean restart. A crash
@@ -77,8 +84,10 @@ can lose or duplicate a warning. Recheck the original condition manually.
 ## Recovery and upgrade
 
 Only a confirmed native AudioClip slot may be used. OBS resolves the media
-ID for the player and records the pending effect before loading. Only the
-owned clip may be cancelled. An uncertain outcome blocks new playback.
+ID for the player and records the pending effect before loading. It listens
+for slot changes during reservation and checks the player again afterwards.
+These checks cannot exclude a device change after the last observation.
+OBS cancels only the owned clip. An uncertain outcome blocks new playback.
 Check the unresolved event separately from the latest request in Admin,
 pause the sender, verify the player and stop remaining audio manually.
 The administrator action checks the original player and slot and starts
