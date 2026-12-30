@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
 import uuid
 from contextlib import closing
@@ -547,3 +548,47 @@ async def test_single_writer_and_reentrant_completion(rig):
         assert r.loads == [23, 23]
     finally:
         await second.disconnect()
+
+
+async def test_disarm_budget_includes_wait_for_identifier(rig):
+    r = rig
+    r.device.load = None
+    r.device.after_load = r.device.after_cancel = ()
+    await r.send(r.request())
+    await until(lambda: r.loads)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await r.cancel(1)
+    assert r.adapter.audio.active.request.cancel.is_set() and loop.time() - start < 0.1
+    await asyncio.sleep(0.45)
+    await r.cancel()  # A second control must not extend the original budget.
+    assert "cancelAudioClip" not in r.player.calls
+    await r.device.socket.send_json([{"success": True}, {"id": "owned"}])
+    await until(lambda: r.saved[-1]["phase"] == "cancel_accepted")
+    assert r.adapter.audio.active
+    await until(lambda: r.saved[-1]["phase"] == "unknown")
+    elapsed = loop.time() - start
+    assert r.adapter.blocked and r.saved[-1]["reason"] == "status_unknown"
+    pending = await r.db.fetchone("SELECT clip FROM sonos_effects")
+    assert pending["clip"] == "owned"
+    assert r.player.clips[-1][1] == {"id": "owned"}
+    assert r.player.calls.count("cancelAudioClip") == len(r.loads) == 1
+    logging.getLogger(__name__).info("Disarm to unresolved with delayed ID: %.1f ms", elapsed * 1000)
+    assert elapsed < 3, elapsed
+
+
+async def test_disarm_without_identifier_never_guesses(rig):
+    r = rig
+    r.device.load = None
+    r.device.after_load = (snapshot(("foreign", "ACTIVE")),)
+    await r.send(r.request())
+    await until(lambda: r.loads)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await r.cancel()
+    await until(lambda: r.saved[-1]["phase"] == "unknown")
+    elapsed = loop.time() - start
+    assert r.adapter.blocked and r.saved[-1]["reason"] == "load_unknown"
+    assert "cancelAudioClip" not in r.player.calls and len(r.loads) == 1
+    logging.getLogger(__name__).info("Disarm to unresolved without ID: %.1f ms", elapsed * 1000)
+    assert elapsed < 3

@@ -11,6 +11,7 @@ from time import monotonic
 
 import httpx
 import pytest
+import pytest_asyncio
 from asgi_lifespan import LifespanManager
 from sonos_websocket import exception
 
@@ -73,12 +74,14 @@ async def _install(api, points):
 
 @dataclass
 class _Trace:
-    """Observe from before startup through shutdown, dropping only the selected A/1 traffic."""
+    """Observe from before startup through shutdown, dropping only the selected commands or replies."""
 
     points: dict
     loss: str
     alarms: list = field(default_factory=list)
     writes: list = field(default_factory=list)
+    controls: list = field(default_factory=list)
+    control_replies: list = field(default_factory=list)
     replies: list = field(default_factory=list)
     withheld: list = field(default_factory=list)
     serial: int = 0
@@ -99,8 +102,13 @@ class _Trace:
             req = json.loads(event.value)
             self.writes.append((req["episode"], req["order"]))
             return self.loss == "command" and self.writes[-1] == ("A", 1)
+        elif dp == self.points.get("audio_cancel"):
+            self.controls.append(json.loads(event.value))
         elif dp == self.points.get("audio_status") and event.source_adapter == "SONOS":
             result = json.loads(event.value)
+            if result["op"] != "play":
+                self.control_replies.append((result["episode"], result["op"], result["phase"]))
+                return self.loss == "both"
             key = result["episode"], result["order"]
             if self.loss == "feedback" and key == ("A", 1) or self.loss == "both" and key in (("A", 1), ("B", 1)):
                 self.withheld.append(result["phase"])
@@ -166,7 +174,7 @@ async def _exercise(api, trace, saved, restart, player, patch):
         return [data["volume"] for header, data in player.clips if header["command"] == "loadAudioClip"]
 
     two = trace.loss == "both"
-    pending = {"wait1": 1001, "wait2": 1001.12} if two else {"wait1": 1001}
+    pending = {"wait1": 1001, "wait2": 1001.12, "wait3": 1001.2, "wait4": 1001.25} if two else {"wait1": 1001}
     if saved:
         assert session not in sessions.values()
         if restart == "resume":
@@ -177,11 +185,13 @@ async def _exercise(api, trace, saved, restart, player, patch):
             patch.setattr(manager, "_countdown_now", lambda: 1000.5 + (monotonic() - start))
         await until(lambda: len(trace.alarms) >= len(pending))
         for label, issued in trace.alarms:
-            assert issued >= (1001 if json.loads(label)["episode"] == "A" else 1001.12)
+            item = json.loads(label)
+            deadline = {"cancel": 1001.2, "close": 1001.25}.get(item["op"], 1001 if item["episode"] == "A" else 1001.12)
+            assert issued >= deadline
         assert not _receipt_targets(graph)
         assert not trace.writes and not loads() and not trace.replies
         await write("audio_status", {"session": sessions["A"], "episode": "A", "order": 1, "op": "play", "phase": "done"})
-        await play("C", 3)
+        await play("C", 5 if two else 3)
         assert not _receipt_targets(graph)
         assert loads() == [21]
         return None
@@ -199,6 +209,17 @@ async def _exercise(api, trace, saved, restart, player, patch):
     patch.setattr(manager, "_countdown_now", lambda: 1000.12)
     await play("B" if two else "A", 2)
     assert loads() == ([22] if trace.loss == "command" else [21, 22])
+    if two:
+        # Both loads have finished, but the caller lacks all play evidence.
+        cancel = Cancel(v=1, session=session, episode="B", order=1, op="cancel").model_dump()
+        close = Close(v=1, session=session, episode="B", op="close").model_dump()
+        patch.setattr(manager, "_countdown_now", lambda: 1000.2)
+        await write("trigger", cancel | {"serial": 3})
+        patch.setattr(manager, "_countdown_now", lambda: 1000.25)
+        await write("trigger", close | {"serial": 4})
+        await until(lambda: len(trace.control_replies) == 2)
+        assert trace.controls == [cancel, close]
+        assert trace.control_replies == [("B", "cancel", "cancelled_before_load"), ("B", "close", "closed")]
     for change in ({"op": "cancel"}, {"episode": "D"}, {"session": "0" * 32}, {"order": 3}):
         await write("audio_status", {"session": session, "episode": "A", "order": 1, "op": "play", "phase": "done"} | change)
     assert _receipt_targets(graph) == pending
@@ -259,8 +280,12 @@ async def _boot(path, port, loss, restart, points, saved):
             expected = (
                 [{"player": PLAYER, "session": scope, "episode": ep, "op": "play", "order": 1} for ep, scope in saved[3].items()] if saved else []
             )
+            if two and saved:
+                scope = {"player": PLAYER, "session": saved[3]["B"], "episode": "B"}
+                expected.extend([scope | {"op": "cancel", "order": 1}, scope | {"op": "close", "order": None}])
+            assert len(trace.controls) == len(trace.control_replies) == (2 if two and not saved else 0)
             alarms = [json.loads(label) for label, _ in trace.alarms]
-            assert sorted(alarms, key=lambda item: item["episode"]) == expected, trace.alarms
+            assert len(alarms) == len(expected) and all(item in alarms for item in expected), trace.alarms
             assert trace.writes == ([("C", 1)] if saved else [("A", 1), ("B", 1) if two else ("A", 2)])
             assert player.calls.count("loadAudioClip") == (1 if saved or loss == "command" else 2)
             assert "cancelAudioClip" not in player.calls
@@ -291,8 +316,8 @@ def test_receipt_restart(tmp_path, mosquitto_port, loss, restart):
         logging.getLogger(__name__).info("Receipt from trigger publication to feedback in ms: A/2 %.1f, C/1 %.1f", first * 1000, fresh * 1000)
 
 
-async def test_controls_through_saved_sheet(client, auth_headers, player, monkeypatch):
-    """A stale close must never cancel another episode. Cancel A/1 exactly once."""
+@pytest_asyncio.fixture(loop_scope="function")
+async def routed_sheet(client, auth_headers, player, monkeypatch):
     api = _api(client, auth_headers)
     points = {}
     device = AudioPlayer(player)
@@ -307,22 +332,7 @@ async def test_controls_through_saved_sheet(client, auth_headers, player, monkey
                 await api("POST", f"datapoints/{points['trigger']}/value", {"value": json.dumps(payload)}, 204)
 
             press = Press(serial=1, first=1, session=session, episode="A", at=datetime.now(UTC), volume=20, media_id=mid, priority=1)
-            await emit(press.trigger())
-            await until(lambda: adapter.last_result and adapter.last_result["phase"] == "active")
-            await api("PUT", f"logic/graphs/{graph}", sheet)
-            await emit(press.trigger())
-            other = Close(v=1, session=session, episode="B", op="close")
-            await emit(other.model_dump() | {"serial": 2})
-            await until(lambda: adapter.last_result["phase"] == "closed")
-            assert adapter.audio.active and "cancelAudioClip" not in player.calls
-            cancel = Cancel(v=1, session=session, episode="A", op="cancel", order=1)
-            await emit(cancel.model_dump() | {"serial": 3})
-            await until(lambda: not adapter.audio.tasks)
-            assert adapter.last_result["phase"] == "dismissed"
-            await emit(cancel.model_dump() | {"serial": 3})
-            await emit(press.trigger())
-            assert player.calls.count("loadAudioClip") == player.calls.count("cancelAudioClip") == 1
-            assert not _receipt_targets(graph)
+            yield api, points, graph, sheet, adapter, device, press, emit
         finally:
             await api("DELETE", f"logic/graphs/{graph}", status=204)
             await api("DELETE", f"adapters/instances/{owner}", status=204)
@@ -330,3 +340,138 @@ async def test_controls_through_saved_sheet(client, auth_headers, player, monkey
                 await api("DELETE", f"datapoints/{dp}", status=204)
             await get_db().execute_and_commit("DELETE FROM audio_clips WHERE media_id=?", (mid,))
             audio.clear_links()
+
+
+async def test_controls_through_saved_sheet(routed_sheet, player):
+    """A stale close must never cancel another episode. Cancel A/1 exactly once."""
+    api, _, graph, sheet, adapter, _, press, emit = routed_sheet
+    session = press.session
+    await emit(press.trigger())
+    await until(lambda: adapter.last_result and adapter.last_result["phase"] == "active")
+    await api("PUT", f"logic/graphs/{graph}", sheet)
+    await emit(press.trigger())
+    other = Close(v=1, session=session, episode="B", op="close")
+    await emit(other.model_dump() | {"serial": 2})
+    await until(lambda: adapter.last_result["phase"] == "closed")
+    assert adapter.audio.active and "cancelAudioClip" not in player.calls
+    cancel = Cancel(v=1, session=session, episode="A", op="cancel", order=1)
+    await emit(cancel.model_dump() | {"serial": 3})
+    await until(lambda: not adapter.audio.tasks)
+    assert adapter.last_result["phase"] == "dismissed"
+    await emit(cancel.model_dump() | {"serial": 3})
+    await emit(press.trigger())
+    assert player.calls.count("loadAudioClip") == player.calls.count("cancelAudioClip") == 1
+    assert not _receipt_targets(graph)
+
+
+@pytest.mark.parametrize("op", ["cancel", "close"])
+@pytest.mark.parametrize("delayed", [False, True], ids=["owned", "before_play"])
+async def test_routed_disarm_under_pressure(routed_sheet, player, monkeypatch, op, delayed):
+    """Delay A or its feedback at the event bus. Keep both play waits running."""
+    _, points, graph, _, adapter, device, press, emit = routed_sheet
+    session = press.session
+    publish = EventBus.publish
+    held = []
+    results = []
+    alarms = []
+    writes = []
+    device.after_cancel = (snapshot(("foreign", "DISMISSED")),)
+
+    async def observe(bus, event):
+        if isinstance(event, DataValueEvent):
+            dp = str(event.datapoint_id)
+            if dp == points["audio_request"] and delayed and json.loads(event.value)["episode"] == "A":
+                held.append((bus, event))
+                return
+            if dp == points["audio_status"] and event.source_adapter == "SONOS":
+                item = json.loads(event.value)
+                results.append(item)
+                if item["episode"] in ("A", "B") and (item["op"] == "play" or delayed):
+                    return
+            if dp == points["alarm"]:
+                alarms.append(json.loads(event.value))
+        await publish(bus, event)
+
+    write = adapter.write
+    cancel_command = adapter.audio.cancel
+    inhibited = []
+
+    async def timed_cancel(item):
+        result = await cancel_command(item)
+        # Upper bound including the pending-effect write, before status publication.
+        inhibited.append(monotonic())
+        return result
+
+    async def timed_write(binding, value):
+        if binding.config["metric"] == "audio_cancel":
+            writes.append((json.loads(value), monotonic()))
+        await write(binding, value)
+
+    monkeypatch.setattr(EventBus, "publish", observe)
+    monkeypatch.setattr(adapter, "write", timed_write)
+    monkeypatch.setattr(adapter.audio, "cancel", timed_cancel)
+    await emit(press.trigger())
+    if not delayed:
+        await until(lambda: results and results[-1]["phase"] == "active")
+    await emit(press.model_copy(update={"serial": 2, "first": 2, "episode": "B"}).trigger())
+    await until(lambda: results and results[-1]["phase"] == ("active" if delayed else "busy"))
+    original = _receipt_targets(graph)
+    assert set(original) == {"wait1", "wait2"}
+    cancel = Cancel(v=1, session=session, episode="A", op="cancel", order=1).model_dump()
+    close = Close(v=1, session=session, episode="A", op="close").model_dump()
+    first, second = (cancel, close) if op == "cancel" else (close, cancel)
+    started = monotonic()
+    await emit(first | {"serial": 3})
+    await until(lambda: inhibited)
+    assert ("A", 1) in adapter.audio.cancelled if op == "cancel" else "A" in adapter.audio.closed
+    assert writes[0][0] == first
+    received = writes[0][1]
+    assert inhibited[0] - received < 0.1
+    job = adapter.audio.active
+    assert job.play.episode == ("B" if delayed else "A")
+    assert job.request.cancel.is_set() != delayed
+    if delayed:
+        # Release the original command once, before the second disarm can mask a failure.
+        assert len(held) == 1
+        await publish(*held[0])
+        await until(lambda: results[-1]["phase"] == "skipped")
+        assert results[-1]["reason"] == ("cancelled" if op == "cancel" else "closed")
+    await emit(second | {"serial": 4})
+    await emit(second | {"serial": 4})
+    await until(lambda: len(inhibited) >= 2)
+    assert original.items() <= _receipt_targets(graph).items()
+    if delayed:
+        # Both control receipts are missing. A new control must still reach B.
+        assert not job.request.cancel.is_set() and "cancelAudioClip" not in player.calls
+        assert len(_receipt_targets(graph)) == 4
+        stop_b = Close(v=1, session=session, episode="B", op="close").model_dump()
+        await emit(stop_b | {"serial": 5})
+        await until(lambda: len(inhibited) >= 3)
+        assert job.request.cancel.is_set()
+        received = writes[2][1]
+    await until(lambda: any(r["phase"] == "cancel_accepted" for r in results))
+    assert adapter.audio.active is job and not job.stopped.is_set()
+    await device.socket.send_json(snapshot(("owned", "DISMISSED")))
+    await until(lambda: not adapter.audio.tasks)
+    elapsed = monotonic() - received
+    assert results[-1]["phase"] == "dismissed" and results[-1]["episode"] == job.play.episode
+    assert elapsed < 3
+    assert [d for h, d in player.clips if h["command"] == "cancelAudioClip"] == [{"id": "owned"}]
+    assert player.calls.count("loadAudioClip") == 1
+    assert [doc for doc, _ in writes] == [first, second] + ([stop_b] if delayed else [])
+    worst = max(end - start for (_, start), end in zip(writes, inhibited, strict=True))
+    assert worst < 0.1
+    logging.getLogger(__name__).info(
+        "Disarm %s delayed=%s in ms: first trigger to adapter %.1f, worst adapter to inhibit %.1f, owned cleanup %.1f",
+        op,
+        delayed,
+        (writes[0][1] - started) * 1000,
+        worst * 1000,
+        elapsed * 1000,
+    )
+    await until(lambda: not _receipt_targets(graph) and len(alarms) >= (5 if delayed else 2))
+    expected = [("A", "play"), ("B", "play")]
+    if delayed:
+        assert alarms[0]["reason"] == "receipt_untracked"
+        expected.extend([("A", "cancel"), ("A", "close"), ("B", "close")])
+    assert sorted((a["episode"], a["op"]) for a in alarms) == sorted(expected)

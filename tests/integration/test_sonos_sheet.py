@@ -1,4 +1,4 @@
-"""Correlate two live, independently expiring waits on a saved Logic sheet."""
+"""Correlate independent play and control receipts on a saved Logic sheet."""
 
 import asyncio
 import json
@@ -15,6 +15,8 @@ from tests.sonos_player import OTHER, PLAYER, until
 from tests.sonos_sheet import Press, receipt_graph
 
 pytestmark = pytest.mark.integration
+# The sheet fixture and its teardown use the session app and its asyncio locks.
+app_loop = pytest.mark.asyncio(loop_scope="session")
 S, T = "a" * 32, "b" * 32
 MEDIA = "clip_" + "1" * 32
 AT = datetime(2026, 12, 31, 23, 59, 59, 750000, UTC)
@@ -82,6 +84,7 @@ async def sheet(client, auth_headers, request):
 
 @pytest.mark.parametrize("session", [S, T], ids=["same", "new"])
 @pytest.mark.parametrize("replies", ["B", "A", "AB", "BA", ""])
+@app_loop
 async def test_overlapping_starts(sheet, session, replies):
     send, events, save, targets = sheet
     keys = {"A": key(S, "A"), "B": key(session, "B")}
@@ -114,6 +117,7 @@ async def test_overlapping_starts(sheet, session, replies):
 
 @pytest.mark.parametrize("sheet", [False], indirect=True)
 @pytest.mark.parametrize("session", [S, T], ids=["same", "new"])
+@app_loop
 async def test_scoped_b2_does_not_replace_a1(sheet, session):
     send, events, save, targets = sheet
     for episode, order, scope in (("A", 1, S), ("B", 2, session)):
@@ -129,6 +133,7 @@ async def test_scoped_b2_does_not_replace_a1(sheet, session):
     assert not targets() and not events["alarm"]
 
 
+@app_loop
 async def test_repeated_press_capacity_and_reuse(sheet):
     send, events, save, targets = sheet
     first, repeat = press(1, "A", 1), press(2, "A", 1)
@@ -163,6 +168,7 @@ async def test_repeated_press_capacity_and_reuse(sheet):
     assert not targets() and len(events["alarm"]) == 1
 
 
+@app_loop
 async def test_scoped_control_waits(sheet):
     send, events, save, targets = sheet
     cancel = Cancel(v=1, session=S, episode="A", order=1, op="cancel").model_dump()
@@ -170,14 +176,14 @@ async def test_scoped_control_waits(sheet):
     await send("trigger", press(1, "A", 1))
     await send("trigger", cancel | {"serial": 2})
     await send("reply", key(S, "A") | {"phase": "done"})
-    assert list(targets()) == ["wait2"]
+    assert list(targets()) == ["wait3"]
     await save()
     await send("trigger", close | {"serial": 3})
     await send("trigger", close | {"serial": 3})
     assert events["audio_cancel"] == [cancel, close]
     assert len(targets()) == 2
     await send("reply", cancel | {"phase": "cancel_requested"})
-    assert list(targets()) == ["wait1"]
+    assert list(targets()) == ["wait4"]
     await send("reply", close | {"episode": "B", "phase": "closed"})
     await until(lambda: events["alarm"])
     assert events["alarm"] == [key(S, "A", None, "close")]
@@ -186,6 +192,7 @@ async def test_scoped_control_waits(sheet):
     assert len(events["audio_request"]) == 1 and not targets()
 
 
+@app_loop
 async def test_session_rotation_requires_a_fresh_start(sheet):
     send, events, save, targets = sheet
     await send("trigger", press(1, "A", 1))
@@ -200,6 +207,7 @@ async def test_session_rotation_requires_a_fresh_start(sheet):
     assert [p["session"] for p in events["audio_request"]] == [S, T] and not targets()
 
 
+@app_loop
 async def test_interrupted_wait_does_not_invent_a_key(sheet):
     send, events, save, targets = sheet
     await send("trigger", press(1, "A", 1))
@@ -215,3 +223,61 @@ async def test_interrupted_wait_does_not_invent_a_key(sheet):
 def test_invalid_source_sequence():
     with pytest.raises(ValueError, match="Start"):
         press(1, "A", 2)
+
+
+@pytest.mark.parametrize("op", ["cancel", "close"])
+@app_loop
+async def test_disarm_with_two_pending_plays(sheet, op):
+    send, events, save, targets = sheet
+    await send("trigger", press(1, "A", 1))
+    await send("trigger", press(2, "B", 2))
+    pending = targets()
+    assert set(pending) == {"wait1", "wait2"}
+    cancel = Cancel(v=1, session=S, episode="A", order=1, op="cancel").model_dump()
+    close = Close(v=1, session=S, episode="A", op="close").model_dump()
+    first, second = (cancel, close) if op == "cancel" else (close, cancel)
+    await send("trigger", first | {"serial": 3})
+    assert events["audio_cancel"] == [first], events
+    await send("trigger", second | {"serial": 4})
+    assert events["audio_cancel"] == [first, second]
+    assert pending.items() <= targets().items()
+    assert not events["alarm"]
+    full = targets()
+    assert set(full) == {"wait1", "wait2", "wait3", "wait4"}
+    await save()
+    await send("trigger", second | {"serial": 4})  # redelivery
+    await send("trigger", first | {"serial": 5})  # same control key, new deliberate input
+    assert targets() == full and not events["alarm"]
+    overflow = Close(v=1, session=S, episode="B", op="close").model_dump()
+    await send("trigger", overflow | {"serial": 6})
+    await send("trigger", overflow | {"serial": 6})
+    assert events["audio_cancel"] == [first, second, first, overflow]
+    untracked = key(S, "B", None, "close") | {"reason": "receipt_untracked"}
+    assert events["alarm"] == [untracked]
+    for doc, phase in (
+        (overflow, "closed"),
+        (close, "dismissed"),
+        (close | {"order": 1}, "closed"),
+        (cancel, "closed"),
+        (cancel | {"session": T}, "cancel_requested"),
+        (cancel | {"player": OTHER}, "cancel_requested"),
+        (key(S, "A"), "cancel_requested"),
+    ):
+        await send("reply", doc | {"phase": phase})
+    assert targets() == full
+    for _ in range(2):
+        await send("reply", second | {"phase": "cancel_requested"})
+    assert targets() == {**pending, "wait3": full["wait3"]}
+    await send("reply", key(S, "B") | {"phase": "busy"})
+    await until(lambda: not targets() and len(events["alarm"]) >= 3)
+    missing = key(S, "A", first.get("order"), op)
+    assert events["alarm"][0] == untracked
+    assert sorted(events["alarm"][1:], key=lambda k: k["op"]) == [missing, key(S, "A")]
+    await send("trigger", press(7, "C", 7))
+    fresh = targets()
+    await send("reply", first | {"phase": "cancel_requested"})
+    await send("reply", key(S, "A") | {"phase": "dismissed"})
+    assert len(fresh) == 1 and targets() == fresh
+    await send("reply", key(S, "C") | {"phase": "received"})
+    assert not targets() and len(events["alarm"]) == 3
+    assert [r["episode"] for r in events["audio_request"]] == ["A", "B", "C"]

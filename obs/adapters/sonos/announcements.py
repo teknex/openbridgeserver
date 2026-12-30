@@ -115,7 +115,7 @@ class Announcements:
         for job in (self.active, self.replacement):
             if job and job.play.episode == episode and (closing or item.order == job.play.order):
                 matched = job
-                job.request.cancel.set()
+                job.request.disarm()
                 if job.pending:
                     try:
                         await storage.effect(self.player, self.owner, job.number, "cancel_requested")

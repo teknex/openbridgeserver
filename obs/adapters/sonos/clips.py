@@ -59,6 +59,7 @@ class ClipRequest:
         self.number = number
         self.publish = publish
         self.cancel = asyncio.Event()
+        self.cancel_by: float | None = None
         self.failure = "skipped"
         self.before_load = None
         self.record = None
@@ -66,6 +67,12 @@ class ClipRequest:
         self.finish_at = None
         self.clip_id = None
         self.sent = False
+
+    def disarm(self) -> None:
+        # Include any outstanding load reply. Repeated controls share the first deadline.
+        if self.cancel_by is None:
+            self.cancel_by = asyncio.get_running_loop().time() + 2.8
+        self.cancel.set()
 
     @staticmethod
     async def inspect_slot(client: SonosWebsocket, player: str) -> dict[str, str] | None:
@@ -152,7 +159,7 @@ class ClipRequest:
                     await self.record("cancelling", clip_id)
                 if client.ws is not socket or socket.closed:
                     return "cancel_unknown"
-                deadline = min(deadline, asyncio.get_running_loop().time() + 2.9)
+                deadline = min(deadline, self.cancel_by or asyncio.get_running_loop().time() + 2.9)
                 acknowledgement = "cancel_unknown"
                 try:
                     async with asyncio.timeout_at(deadline):

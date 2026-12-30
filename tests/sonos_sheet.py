@@ -68,7 +68,7 @@ if x:
 _SLOT = """
 key, a, b = inputs['in1'], inputs['in2'], inputs['in3']
 if key and key != a and key != b:
-    result = 1 if not a else 2 if not b else -1
+    result = {first} if not a else {second} if not b else -1
 """
 
 _MATCH = """
@@ -77,9 +77,13 @@ result = False
 if inputs['in3'] and key and reply and 'phase' in reply and 'op' in reply and reply['op'] == key['op']:
     order = reply['order'] if 'order' in reply else None
     # The restricted script lacks type(). Reject e.g. True, 1.0 and "1" for order 1.
-    result = (reply['phase'] in (
-        'received','accepted','active','done','done_without_active','error','interrupted','dismissed','cancelled_before_load',
-        'cancel_requested','cancel_accepted','cancel_rejected','closed','busy','skipped','failed','unknown','rejected')
+    phases = ('received','accepted','active','done','done_without_active','interrupted','dismissed',
+              'cancelled_before_load','cancel_accepted','cancel_rejected','busy','skipped','failed')
+    if key['op'] == 'cancel':
+        phases = ('cancel_requested','cancelled_before_load')
+    elif key['op'] == 'close':
+        phases = ('cancel_requested','closed')
+    result = (reply['phase'] in phases + ('unknown','rejected')
         and ('player' not in reply or reply['player'] == key['player'])
         and 'session' in reply and reply['session'] == key['session']
         and 'episode' in reply and reply['episode'] == key['episode']
@@ -131,22 +135,33 @@ def receipt_graph(trigger, reply, alarm, *, player=PLAYER, outputs=None):
     key = script("key", _KEY, command, ("player", "value"))
     # If an edit loses a key while its timer survives, keep the slot reserved.
     # Memory breaks the feedback path from Countdown back to its own Start.
+    slots = range(1, 5)
     occupied = []
-    for i in (1, 2):
+    for i in slots:
         busy = f"busy{i}"
         nodes.append(node(busy, "memory", {"data_type": "bool"}))
         wire((f"wait{i}", "running"), busy, "in")
         wire((f"release{i}", "out"), busy, "reset")
         occupied.append(script(f"held{i}", "result = inputs['in1'] or inputs['in2']", (f"key{i}", "out"), (busy, "out")))
-    slot = script("slot", _SLOT, key, *occupied)
+
+    # Reserve independent pairs. Control delivery must never depend on a free timer.
+    control = script("control", "result = bool(inputs['in1'] and inputs['in1']['op'] != 'play')", key)
+    play_slot = script("playSlot", _SLOT.format(first=1, second=2), key, *occupied[:2])
+    control_slot = script("controlSlot", _SLOT.format(first=3, second=4), key, *occupied[2:])
+    slot = script("slot", "result = inputs['in2'] if inputs['in1'] else inputs['in3']", control, control_slot, play_slot)
     if outputs:
-        for metric, test in (("audio_request", "== 'play'"), ("audio_cancel", "!= 'play'")):
-            pulse = script(metric + "Pulse", f"result = bool(inputs['in1'] in (1,2) and inputs['in2']['op'] {test})", slot, key)
-            write(metric, outputs[metric], command, pulse)
+        play = script("play", "result = inputs['in1'] in (1,2)", slot)
+        write("audio_request", outputs["audio_request"], command, play)
+        write("audio_cancel", outputs["audio_cancel"], command, control)
     full = script("full", "result = inputs['in1'] == -1", slot)
-    problem = script("capacity", "result = {**inputs['in1'], 'reason':'capacity'} if inputs['in1'] else None", key)
-    write("refused", alarm, problem, full)
-    for i in (1, 2):
+    problem = script(
+        "capacity",
+        "result = {**inputs['in1'], 'reason':'receipt_untracked' if inputs['in2'] else 'capacity'} if inputs['in1'] else None",
+        key,
+        control,
+    )
+    write("overflow", alarm, problem, full)
+    for i in slots:
         timer = f"wait{i}"
         memory = f"key{i}"
         reset = f"release{i}"

@@ -76,13 +76,26 @@ controls retain their own scope. New Start tokens and serials come from the
 trusted caller. Raw signal validation, concurrent issuers and abrupt failure
 of caller storage are outside the example.
 
-Each pending operation owns one of two persisted slots until a matching
-status or expiry. A Memory block holds the key. A second tracks the
-Countdown's running output so a lost key still leaves a reserved slot
-and an `interrupted` warning at expiry. The dedicated status object identifies
-the player. A timeout emits its original key, including the operation. A
-full sheet refuses further work with a keyed `capacity` warning, even for
-controls. Never interpret this as a successful stop or queue it for retry.
+Two persisted slots track play receipts. Two more track cancel and close.
+A play needs a free play slot or the sheet refuses it with a keyed
+`capacity` warning. A validated control goes directly to `audio_cancel`
+once per new serial, independent of all timers. Repeating an outstanding
+control key shares its original deadline. If both control slots are busy,
+a different control still goes out with an immediate `receipt_untracked`
+warning. Inspect the player and pending cleanup. Never retry automatically.
+
+Each slot retains its key in Memory until a matching receipt or expiry.
+The dedicated status object identifies the player. A valid phase for the
+stored operation is required. A timeout emits the original key. A second
+Memory tracks the Countdown's running output so a lost key still reserves
+the slot and raises `interrupted` at expiry. Drain pending waits before
+replacing an older two-slot example.
+
+The first matching native disarm starts the cleanup budget, including
+time waiting for the load ID. Further controls cannot extend it. Only
+cancel the owned ID. Acknowledgement alone leaves cleanup pending.
+Without terminal evidence OBS reports `unknown` and blocks further
+playback until recovery. Verify the player before releasing the block.
 
 One issuer freezes session, episode, order, UTC deadline, priority (0–255),
 recording ID and integer volume. Use version 1 JSON up to 2048 UTF-8 bytes.
