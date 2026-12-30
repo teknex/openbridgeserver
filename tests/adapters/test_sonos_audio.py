@@ -47,8 +47,8 @@ async def test_same_source_does_not_prove_ownership(player):
     assert not {"Play", "Stop", "SetVolume"}.intersection(player.calls)
 
 
-@pytest_asyncio.fixture(loop_scope="function")
-async def rig(player, monkeypatch, tmp_path):
+@pytest_asyncio.fixture(name="rig", loop_scope="function")
+async def catalogue_rig(player, monkeypatch, tmp_path):
     if not hasattr(exception, "SonosCommandOutcomeUnknown"):
         pytest.skip("Use the pinned playback dependency")
     db = database.Database(str(tmp_path / "audio.db"))
@@ -120,6 +120,23 @@ async def rig(player, monkeypatch, tmp_path):
         await adapter.disconnect()
         await db.disconnect()
         audio.clear_links()
+
+
+async def test_cancel_before_delivery_only_blocks_target(rig):
+    rig.device.after_load = (snapshot(("owned", "DONE")),)
+    await rig.cancel(2)
+    assert rig.saved[-1]["phase"] == "cancelled_before_load" and rig.saved[-1]["op"] == "cancel"
+    await rig.send(rig.request(1))
+    await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["phase"] == "done_without_active"
+    delayed = rig.request(2)
+    for _ in range(2):
+        await rig.send(delayed)
+        assert rig.saved[-1]["reason"] == "cancelled" and rig.saved[-1]["number"] is None
+    await rig.send(rig.request(3))
+    await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["phase"] == "done_without_active" and rig.saved[-1]["number"] == 2
+    assert rig.loads == [23, 23] and "cancelAudioClip" not in rig.player.calls
 
 
 async def test_duplicate_early_close_and_supersession(rig):
@@ -255,8 +272,8 @@ async def test_uncertain_after_restart(rig):
     await r.send(r.request(2))
     assert r.saved[-1]["reason"] == "recovery"
     with pytest.raises(ValueError):
-        await r.adapter.recover("stale", None)
-    await r.adapter.recover(r.adapter.confirmation, None)
+        await r.adapter.recover("stale")
+    await r.adapter.recover(r.adapter.confirmation)
     assert r.loads == [23] and not r.adapter.blocked
     assert "token=" not in str(dict(await r.db.fetchone("SELECT * FROM sonos_state")))
 
@@ -277,13 +294,16 @@ async def test_limit_and_idle(rig, monkeypatch):
     assert r.saved[-1]["reason"] == "session" and r.loads == [23]
 
 
-async def test_backup_fences_only_copy(rig):
+async def test_backup_preserves_allocation_and_pending_effect(rig):
     r = rig
-    await r.db.execute_and_commit("INSERT INTO sonos_state(instance) VALUES(?)", (r.adapter.owner,))
+    r.device.load = "close"
+    await r.send(r.request())
+    await until(lambda: r.adapter.blocked)
     with closing(sqlite3.connect(r.db._path)) as live, closing(sqlite3.connect(":memory:")) as backup:
         copy_for_backup(live, backup)
-        assert backup.execute("SELECT uncertain FROM sonos_state").fetchone() == (1,)
-        assert live.execute("SELECT uncertain FROM sonos_state").fetchone() == (0,)
+        assert backup.execute("SELECT number FROM sonos_state").fetchone() == (1,)
+        event, phase = backup.execute("SELECT event,phase FROM sonos_effects").fetchone()
+        assert json.loads(event)["episode"] == "A" and phase == "loading"
 
 
 async def test_ambiguous_commit_blocks_redelivery(rig, monkeypatch):
@@ -460,7 +480,7 @@ async def test_ambiguous_shutdown_and_player_replacement(rig):
     try:
         assert replacement.blocked
         with pytest.raises(ValueError, match="original player"):
-            await replacement.recover(replacement.confirmation, None)
+            await replacement.recover(replacement.confirmation)
         assert replacement.blocked and r.loads == [23]
     finally:
         await replacement.disconnect()

@@ -26,6 +26,7 @@ from obs.main import create_app
 from tests.integration.test_sonos_adapter_api import _api, _receipt_graph, _receipt_targets
 from tests.sonos_player import (
     CONFIG,
+    OTHER,
     PLAYER,
     AudioPlayer,
     loopback_player,
@@ -219,7 +220,7 @@ async def _exercise(api, trace, saved, restart, player, patch):
         await write("trigger", close | {"serial": 4})
         await until(lambda: len(trace.control_replies) == 2)
         assert trace.controls == [cancel, close]
-        assert trace.control_replies == [("B", "cancel", "cancelled_before_load"), ("B", "close", "closed")]
+        assert trace.control_replies == [("B", "cancel", "done"), ("B", "close", "closed")]
     for change in ({"op": "cancel"}, {"episode": "D"}, {"session": "0" * 32}, {"order": 3}):
         await write("audio_status", {"session": session, "episode": "A", "order": 1, "op": "play", "phase": "done"} | change)
     assert _receipt_targets(graph) == pending
@@ -423,7 +424,10 @@ async def test_routed_disarm_under_pressure(routed_sheet, player, monkeypatch, o
     started = monotonic()
     await emit(first | {"serial": 3})
     await until(lambda: inhibited)
-    assert ("A", 1) in adapter.audio.cancelled if op == "cancel" else "A" in adapter.audio.closed
+    if op == "cancel":
+        assert (("A", 1) in adapter.audio.cancelled) == delayed
+    else:
+        assert "A" in adapter.audio.closed
     assert writes[0][0] == first
     received = writes[0][1]
     assert inhibited[0] - received < 0.1
@@ -475,3 +479,98 @@ async def test_routed_disarm_under_pressure(routed_sheet, player, monkeypatch, o
         assert alarms[0]["reason"] == "receipt_untracked"
         expected.extend([("A", "cancel"), ("A", "close"), ("B", "close")])
     assert sorted((a["episode"], a["op"]) for a in alarms) == sorted(expected)
+
+
+@pytest.mark.parametrize("end", ["done", "dismissed", "unknown"])
+async def test_late_cancel_reports_play_evidence_as_control(routed_sheet, player, end):
+    api, points, graph, _, adapter, device, press, emit = routed_sheet
+    await emit(press.trigger())
+    await until(lambda: adapter.last_result and adapter.last_result["phase"] == "active")
+    control = Cancel(v=1, session=press.session, episode="A", order=1, op="cancel").model_dump()
+    if end == "done":
+        await device.socket.send_json(snapshot(("owned", "DONE")))
+    else:
+        if end == "unknown":
+            device.cancel, device.after_cancel = "close", ()
+        await emit(control | {"serial": 2})
+    await until(lambda: not adapter.audio.tasks)
+    previous = adapter.last_result
+    assert previous["phase"] == end and previous["op"] == "play"
+    await emit(control | {"serial": 3})
+    await until(lambda: adapter.last_result["op"] == "cancel" and not _receipt_targets(graph))
+    status = json.loads((await api("GET", f"datapoints/{points['audio_status']}/value"))["value"])
+    info = (await api("GET", "adapters/instances/" + adapter.owner))["sonos"]
+    assert info["last_result"] == status == previous | {"op": "cancel", "time": status["time"]}
+    assert adapter.audio.latest["A", 1] == previous
+    assert info["pending"] == (end == "unknown")
+    if end == "unknown":
+        assert status["reason"] == "cancel_unknown"
+        assert info["pending_effect"]["phase"] == "cancelling"
+        assert "owned" not in json.dumps(info)
+        # A fresh terminal snapshot permits explicit recovery. Removing the instance
+        # alone would deliberately leave the player fenced for the next owner.
+        device.initial = snapshot(("owned", "DISMISSED"))
+        await api("POST", f"adapters/instances/{adapter.owner}/sonos/recover", {"confirmation": info["confirmation"]})
+    assert player.calls.count("loadAudioClip") == 1
+    assert [opts for h, opts in player.clips if h["command"] == "cancelAudioClip"] == ([] if end == "done" else [{"id": "owned"}])
+
+
+async def test_pending_effect_survives_refusal_restart_and_failed_recovery(routed_sheet, player, client, auth_headers):
+    from tests.integration.test_adapters_instances import _create_non_admin_headers
+
+    api, points, _, _, adapter, device, press, emit = routed_sheet
+    route = "adapters/instances/" + adapter.owner
+    device.load, device.after_load = "close", ()
+    await emit(press.trigger())
+    await until(lambda: adapter.blocked and not adapter.audio.tasks)
+    assert adapter.last_result["reason"] == "load_unknown"
+    expected = {"player": PLAYER, "session": press.session, "episode": "A", "order": 1, "number": 1, "phase": "loading"}
+    before = (await api("GET", route))["sonos"]
+    assert before["pending_effect"] == expected
+    await emit(press.model_copy(update={"episode": "B", "serial": 2, "first": 2}).trigger())
+    await until(lambda: adapter.last_result["reason"] == "recovery")
+    await api("POST", route + "/restart")
+    new = get_instance_by_id(adapter.owner)
+    await until(lambda: new.admitting and new.blocked)
+    details = (await api("GET", route))["sonos"]
+    assert details["pending"] and details["pending_effect"] == expected
+    listing = await api("GET", "adapters/instances")
+    assert next(row for row in listing if row["id"] == adapter.owner)["sonos"]["pending_effect"] == expected
+    assert details["last_result"]["episode"] == "B" and details["last_result"]["reason"] == "recovery"
+    assert press.media_id not in json.dumps(details) and "token=" not in json.dumps(details)
+    recover = route + "/sonos/recover"
+    confirmation = {"confirmation": details["confirmation"]}
+    name, headers = await _create_non_admin_headers(client, auth_headers)
+    grant = f"/api/v1/authz/principals/user/{name}/grants"
+    for role in ("guest", "operator"):
+        etag = (await client.get(grant, headers=auth_headers)).headers["etag"]
+        permission = {"node_type": "adapter_instance", "node_id": adapter.owner, "role": role, "effect": "allow"}
+        assert (await client.put(grant, headers=auth_headers | {"If-Match": etag}, json={"grants": [permission]})).status_code == 200
+        limited = _api(client, headers)
+        assert (await limited("GET", route)).get("sonos") is None
+        listing = await limited("GET", "adapters/instances")
+        assert next(row for row in listing if row["id"] == adapter.owner).get("sonos") is None
+        await limited("POST", recover, confirmation, 403)
+    await api("POST", recover, {"confirmation": before["confirmation"]}, 409)
+    player.uid = OTHER
+    await api("POST", recover, confirmation, 409)
+    player.uid = PLAYER
+    device.initial = snapshot(("foreign", "ACTIVE"))
+    await api("POST", recover, confirmation, 409)
+    assert (await api("GET", route))["sonos"]["pending_effect"] == expected
+    device.initial = snapshot(("foreign", "DONE"))
+    result = await api("POST", recover, confirmation)
+    assert not result["pending"] and not result.get("pending_effect")
+    assert not (await api("GET", route))["sonos"].get("pending_effect")
+    assert player.calls.count("loadAudioClip") == 1 and "cancelAudioClip" not in player.calls
+    device.load = ({"success": True}, {"id": "fresh"})
+    device.after_load = (snapshot(("fresh", "ACTIVE"), ("fresh", "DONE")),)
+    _, session = await _ready_session(api, adapter.owner, points)
+    assert session != press.session
+    await emit(press.model_copy(update={"serial": 3, "first": 3}).trigger())
+    fresh = press.model_copy(update={"session": session, "serial": 4, "first": 4, "episode": "C", "at": datetime.now(UTC)})
+    await emit(fresh.trigger())
+    await emit(fresh.trigger())
+    await until(lambda: new.last_result["phase"] == "done")
+    assert new.last_result["number"] == 2 and new.last_result["episode"] == "C"
+    assert player.calls.count("loadAudioClip") == 2 and "cancelAudioClip" not in player.calls

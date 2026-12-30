@@ -80,7 +80,7 @@ if inputs['in3'] and key and reply and 'phase' in reply and 'op' in reply and re
     phases = ('received','accepted','active','done','done_without_active','interrupted','dismissed',
               'cancelled_before_load','cancel_accepted','cancel_rejected','busy','skipped','failed')
     if key['op'] == 'cancel':
-        phases = ('cancel_requested','cancelled_before_load')
+        phases = ('cancel_requested','cancelled_before_load','done','done_without_active','interrupted','dismissed','busy','skipped','failed')
     elif key['op'] == 'close':
         phases = ('cancel_requested','closed')
     result = (reply['phase'] in phases + ('unknown','rejected')

@@ -97,6 +97,7 @@ async def test_player_identity_and_recovery(player):
         await until(lambda: len(events) == 9)
         assert [(e.value, e.quality) for e in events[6:]] == [(38, "good"), (PLAYER, "good"), ("unknown", "uncertain")]
         assert instance.connected
+        assert instance.reason() == "disabled"
         player.uid = OTHER
         player.volume = 99
         player.calls.clear()

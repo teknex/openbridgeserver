@@ -110,7 +110,9 @@ class Announcements:
             self.closed.add(episode)
             self.clear_idle(episode)
         else:
-            self.cancelled.add((episode, item.order))
+            key = episode, item.order
+            if key not in self.seen:
+                self.cancelled.add(key)
         matched = None
         for job in (self.active, self.replacement):
             if job and job.play.episode == episode and (closing or item.order == job.play.order):
@@ -122,9 +124,16 @@ class Announcements:
                     except Exception:  # noqa: BLE001
                         self.adapter.block()
                         return status(item, "unknown", "storage", job.number)
-        return status(
-            item, "cancel_requested" if matched else "closed" if closing else "cancelled_before_load", number=matched.number if matched else None
-        )
+        if matched:
+            return status(item, "cancel_requested", number=matched.number)
+        if closing:
+            return status(item, "closed")
+        # A terminal play has no worker. Keep its evidence and number, but
+        # acknowledge the control under its own operation and timestamp.
+        previous = self.latest.get(key)
+        if previous:
+            return status(item, previous["phase"], previous["reason"], previous["number"], previous["finish_by"])
+        return status(item, "cancelled_before_load")
 
     async def admit(self, item, binding):
         key = item.episode, item.order
@@ -160,10 +169,10 @@ class Announcements:
                 self.latest[key] = status(item, "failed", "storage")
                 return self.latest[key]
 
-            async def progress(_, phase):
+            async def progress(phase):
                 await self.report(job, phase)
 
-            job = Job(item, binding, number, ClipRequest(number, progress), until)
+            job = Job(item, binding, number, ClipRequest(progress), until)
             old = self.active
             if old:
                 self.replacement = job
@@ -246,12 +255,18 @@ class Announcements:
             async def record(phase, clip):
                 await storage.effect(self.player, self.owner, job.number, phase, clip)
 
-            job.request.before_load = before_load
-            job.request.record = record
-            job.finish = (item.deadline + timedelta(seconds=media.duration + 5)).isoformat()
-            job.request.timeout = media.duration + 5
-            job.request.finish_at = asyncio.get_running_loop().time() + job.until - monotonic() + job.request.timeout
-            return await job.request.play(client, self.player, media.url, item.volume)
+            timeout = media.duration + 5
+            job.finish = (item.deadline + timedelta(seconds=timeout)).isoformat()
+            return await job.request.play(
+                client,
+                self.player,
+                media.url,
+                item.volume,
+                before_load=before_load,
+                record=record,
+                timeout=timeout,
+                finish_at=asyncio.get_running_loop().time() + job.until - monotonic() + timeout,
+            )
 
     async def run(self, job, old):
         result = None
@@ -265,7 +280,7 @@ class Announcements:
             result = job.request.failure if job.request.sent else "unavailable"
         finally:
             result = result or job.request.failure
-            unknown = result.endswith("_unknown")
+            unknown = job.request.sent and result.endswith("_unknown")
             try:
                 if job.pending:
                     if unknown:

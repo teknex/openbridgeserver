@@ -6,7 +6,7 @@ OBS fragt den Zustand standardmäßig alle 30 Sekunden ab (5–3600). In der Ins
 
 ## Betriebsart und Bindungen {#sonos-bindings}
 
-Zum reinen Lesen den Katalog ausgeschaltet und den festen Clip deaktiviert lassen. Für einen festen Clip eine vertrauenswürdige URL ohne Zugangsdaten und Lautstärke 1–100 eintragen und nur den festen Clip einschalten. Für wechselnde Durchsagen **AudioClip aus Katalog** wählen, den festen Clip deaktivieren und die Obergrenze setzen (Standard 30, maximal 100). Nur eine aktive Instanz darf den Player steuern. Die normale Wiedergabe könnte Musik stoppen und die Quelle ersetzen. Sie bleibt gesperrt, weil eine manuelle Übernahme nicht zuverlässig erkennbar ist.
+Zum reinen Lesen die Wiedergabe ausgeschaltet lassen. Für Durchsagen **AudioClip aus Katalog** wählen und die Lautstärke begrenzen (Standard 30, maximal 100). Nur eine aktive Instanz darf den Player steuern. Die normale Wiedergabe bleibt gesperrt, weil OBS die manuelle Übernahme einer Quelle nicht zuverlässig erkennt.
 
 Pro Messwert oder Befehl ein Objekt anlegen und in der Bindung Instanz und Funktion auswählen. SOURCE liest, DEST sendet. Befehle und Antworten über eigene Objekte ohne Formel, Zuordnung, Änderungsfilter, Mindestdifferenz oder Drosselung führen. Nur einen autorisierten Sender verwenden. MQTT /set und gespeicherte Anfangswerte lösen keine direkten Befehle aus.
 
@@ -18,8 +18,6 @@ Pro Messwert oder Befehl ein Objekt anlegen und in der Bindung Instanz und Funkt
 | `mute` | SOURCE BOOLEAN | Stummschaltung |
 | `group_members` | SOURCE STRING | Sortierte Player-IDs |
 | `audio_clip` | SOURCE STRING | supported, unsupported oder unknown |
-| `clip_play`, `clip_cancel` | DEST INTEGER | Fester Clip, positive steigende Nummer unter 2⁵³ oder exakte Nummer zum Abbrechen |
-| `clip_status` | SOURCE STRING | Nummer und Phase des festen Clips |
 | `audio_request`, `audio_cancel` | DEST STRING | Vollständiger Katalogauftrag oder Abbruch als JSON |
 | `audio_ready`, `audio_status` | SOURCE STRING | Sitzung und Bereitschaft bzw. Ergebnis je Ereignis |
 
@@ -41,20 +39,11 @@ Nach Abschluss erneut mit Nummer 2 und eigener Frist auslösen. Bei erneuter Zus
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
-### Überlappende Rückmeldungen überwachen
+### Jede Rückmeldung prüfen
 
-Je Player ein eigenes Blatt verwenden. Eine vertrauenswürdige Quelle vergibt bei Start eine neue Folgenkennung und bei jeder bewussten Eingabe eine fortlaufende Nummer, auch für Abbruch und Schließen. Bei erneuter Zustellung bleiben Nummer, Sitzung, ursprüngliche UTC-Zeit und Inhalt unverändert. Das Beispiel setzt eine einzige Quelle mit geordneter Zustellung und neustartfester Nummerierung voraus. Zwei gleiche Tasterwerte allein lassen keinen Rückschluss auf eine erneute Betätigung zu.
+Vor dem Senden Player, Sitzung, Folge, Nummer und Vorgang festhalten. Überlappende Aufträge getrennt verfolgen. Eine Sekunde auf eine passende Antwort über `audio_status` warten. Auch eine Ablehnung zählt. Antwortet nur B/1, einmal vor der fehlenden Antwort für A/1 warnen. Einen Abbruch auch bei offenen Antworten sofort senden. Bei spätem Abbruch meldet `op=cancel` das bekannte Ergebnis. Eine abgeschlossene oder ungeklärte Wiedergabe gilt dadurch nicht als vorzeitig verhindert.
 
-Das getestete Blatt in `tests/sonos_sheet.py` verwendet die folgende Schaltung **anstelle der direkten Verbindung oben**. Nie beide Schreibwege anschließen.
-
-1. Internen Auslöser, `audio_ready` und `audio_status` getrennt lesen. Jeden Wert an einen JSON-Extraktor mit Pfad `.` anschließen. Nur der **Geändert**-Impuls des Auslösers darf einen Auftrag erzeugen. Ein Python-Skript prüft die Sitzung und erkennt mit einem Speicher bereits verbrauchte Eingaben. Start vergibt innerhalb der Folge die Auftragsnummer 1. Jede weitere Betätigung erhöht sie. Die Startfrist endet zwei Sekunden nach der ursprünglichen Betätigung. Nach einem Sitzungswechsel ist ein neuer Start erforderlich.
-2. Zwei Warteplätze für die Wiedergabe und zwei weitere für Abbruch und Schließen vorsehen. Vor dem Schreiben auf `audio_request` einen Wiedergabeplatz reservieren. Sind beide belegt, `capacity` mit Schlüssel melden und die Wiedergabe auslassen.
-3. Den geprüften Steuerimpuls direkt mit `audio_cancel` verbinden. Auch bei voller Belegung einmal senden. Die Antwort getrennt überwachen. Bei einer erneuten Betätigung mit demselben offenen Befehlsschlüssel bleibt die ursprüngliche Frist bestehen. Fehlt für einen anderen Schlüssel ein freier Steuerplatz, sofort `receipt_untracked` mit Schlüssel melden. Player und ausstehende Bereinigung prüfen. Das Blatt hat den Befehl ausgegeben, kann aber den Eingang beim Adapter nicht überwachen.
-4. Je Platz einen Countdown und zwei Speicher verwenden. Einer hält den Schlüssel, der andere merkt sich den Ausgang **Läuft**. Player-ID, Sitzung, Folge, Auftragsnummer und Vorgang zusammen speichern. Beim Schließen nur im gespeicherten Schlüssel die Auftragsnummer auf `null` setzen.
-5. Reservierungsimpuls mit **Start** verbinden, **Sekunden** auf 1 setzen und für erneuten Start **ignore** wählen. Speicherung bei allen drei Bausteinen aktiviert lassen und beim Serverneustart **resume** verwenden. **Stopp** nur bei einer neuen Rückmeldung mit passendem Schlüssel und gültiger Phase für den Vorgang auslösen. Auch eine Ablehnung bestätigt den Eingang. Eine Annahme für B/1 gibt den Platz von A/1 nicht frei.
-6. Beim **Ablauf** mit dem gespeicherten Schlüssel des Platzes warnen. Bei **Ablauf** oder **Abbruch** beide Speicher zurücksetzen. Bleibt bei einer Änderung nur der Timer erhalten, den Player und Platz mit `interrupted` melden. Jede fehlende Antwort einmal melden. Auch nach erfolgreichem Laden kann die Rückmeldung verloren gehen. Nie automatisch erneut senden.
-
-Kompatibles Speichern und ein geordneter Neustart erhalten offene Wartezeiten. Bei überschrittener Frist erfolgt die Warnung beim Wiederanlauf. Die Zustellung kann nach der Ein-Sekunden-Frist erfolgen. Nach Absturz oder Verlust des Blattzustands vor dem nächsten Start das letzte Adapterergebnis und ausstehende Bereinigungen prüfen. Das Beispiel setzt geprüfte Eingaben voraus. Die Aktualität eines rohen Gerätesignals bleibt ungeklärt.
+Ohne Antwort kann der Player die Aufnahme bereits geladen haben. Nie automatisch wiederholen. Nach einem Absturz kann eine Warnung fehlen oder doppelt erscheinen. Nach einer Unterbrechung Player und Auslösebedingung prüfen, bevor ein neues Ereignis in der aktuellen Sitzung ausgelöst wird.
 
 ## Auswertung und Wiederherstellung {#sonos-recovery}
 
@@ -62,6 +51,8 @@ Schreiben übergibt den Auftrag. `received` bestätigt den Eingang beim Adapter,
 
 Bei `not_found` nach einer Wiederherstellung ID und Aufnahme prüfen. Bei `delivery_disabled` die Audio-Einstellungen kontrollieren. Bei `capacity` aus der Audio-Auflösung den Ablauf bestehender Links abwarten. Eine Kapazitätswarnung aus dem Blatt betrifft belegte Warteplätze. Bei Fehlern oder unklarem Abruf den Zugriff aus dem Player-Netz einschließlich Firewall und TLS prüfen. Die Browser-Vorschau nutzt einen anderen Zugang. Eine Downloadbestätigung des Players fehlt. Auslieferungslinks nie in Objekte oder Protokolle kopieren.
 
-Vor Deaktivierung oder Änderung der Bindungen Sender anhalten und Folge schließen. Bei verlorener Antwort, Abschaltung oder unklarer Wirkung den Player prüfen und verbleibenden Ton manuell stoppen. Nach Prüfung von ID und Zustand als Administrator die Sperre in der Instanz aufheben. OBS prüft erneut und gibt die Steuerung ohne Wiedergabe frei. Bei Konflikten neu laden. Ein Neustart entwertet die Sitzung und wiederholt keinen Auftrag.
+Vor Änderungen der Bindungen den Sender anhalten und die Folge schließen. Unter **Adapter** das letzte Ergebnis mit **Ungeklärte Wiedergabe** vergleichen. Trotz Ablehnung von B/1 kann A/1 noch offen sein. Den angezeigten Player prüfen und eine laufende Durchsage manuell stoppen. Fehlt der Ereignisschlüssel, helfen Player-ID, interne Nummer und Phase. Am ursprünglichen Player die Katalogwiedergabe und eine Befehlsbindung aktivieren. Als Administrator die Prüfung bestätigen und die Sperre aufheben. OBS prüft Player und Clip-Belegung ohne Wiedergabe. Bei Konflikten neu laden. Nach Freigabe oder Neustart eine neue Sitzung verwenden.
 
-Nach Upgrade oder unsicherer Datenbankwiederherstellung zuerst den Sender stoppen und ausstehende Befehle abarbeiten. Die **höchste jemals vergebene Nummer** einschließlich früher Abbrüche im eigenen Verlauf des Senders prüfen. Kennt OBS 40 und der Sender 42, dann 42 bestätigen und mit 43 fortfahren. Ohne verlässlichen Verlauf alte Befehlsobjekte und Sender stilllegen und eine isolierte Instanz mit neuen leeren Objekten einrichten. Keine alten Topics verbinden. Rohe Datenbankkopien als unsicher behandeln. Beim Zurücksetzen Schreibzugriffe sperren, passende Anwendung, Vollsicherung und Blätter gemeinsam wiederherstellen und den Player vor der Freigabe prüfen.
+### Upgrade und Rückkehr zur alten Version
+
+Zuerst Sender anhalten und eine Vollsicherung erstellen. Player mit fester URL wechseln zum reinen Lesen. OBS deaktiviert die alten Ganzzahlbefehle und Statusbindungen. Unter **Adapter** die verknüpften Objekte und Blätter prüfen. Die deaktivierten Verknüpfungen bleiben lokal und fehlen im Konfigurationsexport. Eigene Katalogbindungen anlegen und die Wiedergabe ausdrücklich einschalten. Den alten Sender nicht wieder anschließen. Zur Rückkehr bei gesperrten Schreibzugriffen passende Anwendung, Vollsicherung und Blätter zusammen wiederherstellen. Vor der Freigabe den Player erneut prüfen.

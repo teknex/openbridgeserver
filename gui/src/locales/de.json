@@ -251,19 +251,20 @@
       "last": "Letztes Ergebnis",
       "mode": {
         "read": "Katalog aus",
-        "native": "AudioClip aus Katalog",
-        "fixed": "Fester Clip"
+        "native": "AudioClip aus Katalog"
       },
       "ordinary": "Normale Wiedergabe gesperrt – kann Musik stoppen",
       "off": "(inaktiv)",
-      "confirm": "Sender angehalten, Player geprüft und ggf. manuell gestoppt. Verlauf verifiziert.",
-      "pending": "Wiedergabe unklar. Player prüfen und bei Bedarf manuell stoppen.",
-      "bound": "Höchste vom Sender vergebene Nummer (OBS kennt {n})",
+      "confirm": "Ich habe den Sender angehalten, den Player geprüft und eine laufende Durchsage gestoppt.",
+      "pending": "Ungeklärte Wiedergabe",
+      "noKey": "Ereignisschlüssel unbekannt",
+      "action": "Diesen Player prüfen und eine laufende Durchsage manuell stoppen. Ein späteres Ergebnis hebt die Sperre nicht auf.",
+      "manual": "Zur Freigabe am ursprünglichen Player die Katalogwiedergabe aktivieren und einen gültigen Befehl verknüpfen. Den Sender angehalten lassen.",
+      "retired": "Diese alten Verknüpfungen sind deaktiviert. Vor dem Einrichten neuer Katalogbefehle die Objekte und ihre Logikblätter prüfen.",
       "recover": "Prüfen und Sperre aufheben",
-      "failure": "Erneut laden und Berechtigungen, Player und Verlauf prüfen.",
+      "failure": "Erneut laden und Berechtigungen, Player-ID und Wiedergabe prüfen.",
       "invalid": "Objekttyp und Modus prüfen. Befehle und Antworten ohne Filter oder Umrechnung verknüpfen.",
       "state": {
-        "preflight": "Fähigkeit wird vor jedem festen Clip geprüft",
         "soco": "SoCo fehlt",
         "websocket": "AudioClip-Client fehlt",
         "unreachable": "Player nicht erreichbar oder ID falsch",
@@ -425,9 +426,6 @@
         "mute": "Stummgeschaltet (BOOLEAN)",
         "group_members": "Gruppenmitglieder (STRING, Player-IDs)",
         "audio_clip": "AudioClip-Unterstützung (STRING)",
-        "clip_play": "Clip starten (INTEGER, neue Anfragenummer)",
-        "clip_cancel": "Clip abbrechen (INTEGER, gleiche Anfragenummer)",
-        "clip_status": "Clip-Status (STRING)",
         "audio_request": "Durchsage starten",
         "audio_cancel": "Abbrechen oder Folge schließen",
         "audio_status": "Ergebnis je Ereignis",
@@ -966,21 +964,9 @@
           "title": "Abfrageintervall (Sekunden)",
           "description": "5 bis 3600 Sekunden zwischen Abfragen."
         },
-        "clip_enabled": {
-          "title": "AudioClip-Wiedergabe erlauben",
-          "description": "Standardmässig aus. Erfordert einen Client, der Wiedergabebefehle nicht wiederholt."
-        },
-        "clip_url": {
-          "title": "Clip-URL",
-          "description": "Vom Player erreichbare HTTP- oder HTTPS-Adresse ohne Zugangsdaten."
-        },
-        "clip_volume": {
-          "title": "Clip-Lautstärke",
-          "description": "Vor dem Aktivieren der Wiedergabe einen Wert von 1 bis 100 setzen."
-        },
         "playback": {
           "title": "Katalogwiedergabe",
-          "description": "Bei festem Clip ausgeschaltet lassen. Nur für einzelne, nicht stummgeschaltete Player."
+          "description": "Standardmäßig aus. Nur für einzelne, nicht stummgeschaltete Player ohne Gruppe."
         },
         "volume_limit": {
           "title": "Maximale Lautstärke",

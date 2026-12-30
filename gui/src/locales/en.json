@@ -251,19 +251,20 @@
       "last": "Last result",
       "mode": {
         "read": "Catalogue off",
-        "native": "Catalogue AudioClip",
-        "fixed": "Fixed clip"
+        "native": "Catalogue AudioClip"
       },
       "ordinary": "Ordinary playback unavailable – can stop music",
       "off": "(disabled)",
-      "confirm": "I stopped the sender, checked the player, stopped any outstanding audio and verified sender history.",
-      "pending": "Playback uncertain. Check the player and stop manually if necessary.",
-      "bound": "Highest number issued by sender (OBS retained {n})",
+      "confirm": "I paused the sender, checked the player and stopped any remaining announcement.",
+      "pending": "Unresolved playback",
+      "noKey": "Event key unavailable",
+      "action": "Check this player and stop any remaining announcement manually. A later result does not clear this hold.",
+      "manual": "For recovery, use the original player with catalogue playback enabled and a valid command binding. Keep the sender paused.",
+      "retired": "These old bindings are disabled. Review the objects and their sheets before using new catalogue bindings.",
       "recover": "Recheck and release hold",
-      "failure": "Reload and check permissions, player and sender history.",
+      "failure": "Reload and check permissions, player identity and playback state.",
       "invalid": "Check object type and mode. Bind commands and replies without filters or transformations.",
       "state": {
-        "preflight": "Capability checked before each fixed clip",
         "soco": "SoCo unavailable",
         "websocket": "AudioClip client unavailable",
         "unreachable": "Unreachable or wrong player",
@@ -425,9 +426,6 @@
         "mute": "Muted (BOOLEAN)",
         "group_members": "Group members (STRING, player IDs)",
         "audio_clip": "AudioClip support (STRING)",
-        "clip_play": "Play clip (INTEGER, new request number)",
-        "clip_cancel": "Cancel clip (INTEGER, same request number)",
-        "clip_status": "Clip status (STRING)",
         "audio_request": "Request announcement",
         "audio_cancel": "Cancel or close episode",
         "audio_status": "Event result",
@@ -966,21 +964,9 @@
           "title": "Poll interval (seconds)",
           "description": "Wait 5 to 3600 seconds between polls."
         },
-        "clip_enabled": {
-          "title": "Allow AudioClip playback",
-          "description": "Off by default. Requires a client that never retries playback."
-        },
-        "clip_url": {
-          "title": "Clip URL",
-          "description": "HTTP or HTTPS address accessible to the player. Do not include secrets."
-        },
-        "clip_volume": {
-          "title": "Clip volume",
-          "description": "Set 1 to 100 before enabling playback."
-        },
         "playback": {
           "title": "Catalogue playback",
-          "description": "Leave off for fixed clips. Requires one unmuted, ungrouped player."
+          "description": "Off by default. Requires one unmuted, ungrouped player."
         },
         "volume_limit": {
           "title": "Volume ceiling",

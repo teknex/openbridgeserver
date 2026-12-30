@@ -12,7 +12,11 @@ vi.mock('@/api/client', () => ({
   },
 }))
 
-const sonos = { pending: true, uncertain: true, high_water: 40, confirmation: 'test', reason: 'recovery', last_result: { number: 40, phase: 'load_unknown' } }
+const sonos = {
+  pending: true, confirmation: 'test', reason: 'recovery',
+  pending_effect: { player: 'Studio', number: 40, session: 'original', episode: 'A', order: 1, phase: 'loading' },
+  last_result: { op: 'play', session: 'later', episode: 'B', order: 1, phase: 'skipped', reason: 'recovery' },
+}
 async function panel(state) {
   const wrapper = mount(SonosDetails, {
     props: { instance: { id: 'studio', sonos: state } },
@@ -30,27 +34,40 @@ describe('Sonos', () => {
     expect(w.find('input').exists()).toBe(false)
     w.unmount()
   })
-  it('requires a checked sender bound and clears stale confirmations', async () => {
+  it('identifies a former binding and an unresolved legacy effect without offering an unsafe release', async () => {
+    adapterApi.instanceBindings.mockResolvedValueOnce({ data: [{
+      config: { metric: 'clip_play' }, datapoint_id: 'retired', binding_id: 'old', datapoint_name: 'Old bell', enabled: false,
+    }] })
+    const w = await panel({ pending: true, pending_effect: { player: 'Studio', phase: 'owned', number: 7 }, reason: 'disabled' })
+    expect(w.text()).toContain('Studio · 7 · owned')
+    expect(w.text()).toContain('Old bell · clip_play')
+    expect(w.getComponent(RouterLinkStub).props('to').params.id).toBe('retired')
+    expect(w.find('input').exists()).toBe(false)
+    w.unmount()
+  })
+  it('separates pending playback from a later refusal and clears stale confirmations', async () => {
     const w = await panel(sonos)
-    expect(w.text()).toContain('load_unknown')
+    expect(w.text()).toContain('loading · original / A/1')
+    expect(w.text()).toContain('later / B/1')
+    expect(w.text()).toContain('skipped recovery')
     const confirm = w.get('input[type=checkbox]')
-    await confirm.setValue(true)
-    const bound = w.get('input[type=number]')
-    await bound.setValue(39)
     expect(w.get('button').element.disabled).toBe(true)
-    await bound.setValue(42)
+    await confirm.setValue(true)
     await w.get('button').trigger('click')
     await flushPromises()
-    expect(adapterApi.recoverSonos).toHaveBeenCalledWith('studio', { confirmation: 'test', verified_high_water: 42 })
+    expect(adapterApi.recoverSonos).toHaveBeenCalledWith('studio', { confirmation: 'test' })
     expect(w.emitted('refresh')).toHaveLength(1)
     await confirm.setValue(true)
-    await w.setProps({ instance: { id: 'studio', sonos: { ...sonos, confirmation: 'new', uncertain: false } } })
+    await w.setProps({ instance: { id: 'studio', sonos: { ...sonos, confirmation: 'new' } } })
     expect(confirm.element.checked).toBe(false)
     adapterApi.recoverSonos.mockRejectedValueOnce(new Error())
     await confirm.setValue(true)
     await w.get('button').trigger('click')
     await flushPromises()
     expect(w.find('[role=alert]').exists()).toBe(true)
+    await w.setProps({ instance: { id: 'studio', sonos: { ...sonos, pending: false } } })
+    expect(w.text()).not.toContain('A/1')
+    expect(w.find('button').exists()).toBe(false)
     w.unmount()
   })
   it('shows a permission failure without inventing links', async () => {

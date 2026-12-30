@@ -14,7 +14,6 @@ HOST = "127.0.0.1"
 PLAYER = "RINCON_00112233445501400"
 OTHER = "RINCON_00112233446601400"
 CONFIG = {"host": HOST, "player_id": PLAYER}
-CLIP_CONFIG = CONFIG | {"clip_enabled": True, "clip_volume": 17, "clip_url": "https://media.example.org/chime.mp3"}
 URI = f"wss://{HOST}:1443/websocket/api"
 
 
@@ -230,10 +229,7 @@ class AudioPlayer:
                 frames.reverse()
         elif command["command"] == "loadAudioClip":
             assert ws is self.socket
-            if self.recording:
-                await self.recording(options)
-            else:
-                assert options["volume"] == CLIP_CONFIG["clip_volume"] and options["streamUrl"] == CLIP_CONFIG["clip_url"]
+            await self.recording(options)
             frames = [*self.before_load, self.load, *self.after_load]
         else:
             assert command["command"] == "cancelAudioClip" and ws is self.socket

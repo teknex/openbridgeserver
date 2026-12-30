@@ -444,6 +444,10 @@ async def export_config(
             send_min_delta_pct=r["send_min_delta_pct"],
         )
         for r in binding_rows
+        # Keep retired links for local review, but don't export invalid bindings.
+        if not (
+            r["adapter_type"] == "SONOS" and not r["enabled"] and json.loads(r["config"]).get("metric") in ("clip_play", "clip_cancel", "clip_status")
+        )
     ]
 
     instance_rows = await db.fetchall("SELECT * FROM adapter_instances ORDER BY adapter_type, name")
@@ -1036,8 +1040,6 @@ async def import_config(
             if ai.id in invalid_message_instances:
                 raise ValueError(invalid_message_instances[ai.id])
             async with sonos.writer(db, ai.adapter_type, ai.id, ai.config, ai.enabled):
-                if ai.adapter_type == "SONOS":
-                    await db.execute_and_commit("INSERT OR IGNORE INTO sonos_state(instance,uncertain) VALUES(?,1)", (ai.id,))
                 await db.execute_and_commit(
                     """INSERT INTO adapter_instances
                        (id, adapter_type, name, config, enabled, created_at, updated_at)

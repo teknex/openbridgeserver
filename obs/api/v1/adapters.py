@@ -482,6 +482,13 @@ def _restore_redacted_secrets(adapter_type: str, stored: dict[str, Any], incomin
     return restore_redacted_fields(stored, incoming, _secret_config_fields(adapter_type))
 
 
+async def _instance_details(db, row, instance, *, privileged):
+    result = _instance_out(row, instance, privileged=privileged)
+    if privileged and result.adapter_type == "SONOS":
+        result.sonos = await sonos.diagnostics(db, str(result.id), instance)
+    return result
+
+
 def _instance_out(row: Any, instance: Any | None, *, privileged: bool) -> AdapterInstanceOut:
     """Serialize an instance; secrets are only shown to callers known to be admins."""
     cls = adapter_registry.get_class(row["adapter_type"])
@@ -498,7 +505,6 @@ def _instance_out(row: Any, instance: Any | None, *, privileged: bool) -> Adapte
         status_detail=getattr(instance, "last_detail", "") if instance else "",
         status_detail_code=getattr(instance, "last_detail_code", None) if instance else None,
         status_detail_params=getattr(instance, "last_detail_params", {}) if instance else {},
-        sonos=instance.diagnostics() if privileged and row["adapter_type"] == "SONOS" and instance else None,
         bindings=len(instance.get_bindings()) if instance else 0,
         system_bindable=system_datapoint_bindable(row["adapter_type"]),
         created_at=row["created_at"],
@@ -617,7 +623,7 @@ async def list_instances(
         except HTTPException:
             continue
         instance = adapter_registry.get_instance_by_id(row["id"])
-        result.append(_instance_out(row, instance, privileged=_is_admin_principal(principal)))
+        result.append(await _instance_details(db, row, instance, privileged=_is_admin_principal(principal)))
     return result
 
 
@@ -686,7 +692,7 @@ async def create_instance(
 
     row = await db.fetchone("SELECT * FROM adapter_instances WHERE id=?", (instance_id,))
     instance = adapter_registry.get_instance_by_id(instance_id)
-    return _instance_out(row, instance, privileged=True)  # get_admin_user route
+    return await _instance_details(db, row, instance, privileged=True)  # get_admin_user route
 
 
 @router.get("/instances/{instance_id}", response_model=AdapterInstanceOut)
@@ -701,7 +707,7 @@ async def get_instance(
     principal = _principal_from_dependency(_user)
     await _ensure_instance_read(db, principal, str(instance_id))
     instance = adapter_registry.get_instance_by_id(str(instance_id))
-    return _instance_out(row, instance, privileged=_is_admin_principal(principal))
+    return await _instance_details(db, row, instance, privileged=_is_admin_principal(principal))
 
 
 # Serializes the read-modify-write of a ONEWIRE instance's config JSON per
@@ -812,7 +818,7 @@ async def update_instance(
 
         row = await db.fetchone("SELECT * FROM adapter_instances WHERE id=?", (str(instance_id),))
         instance = adapter_registry.get_instance_by_id(str(instance_id))
-    return _instance_out(row, instance, privileged=_is_admin_principal(principal))
+    return await _instance_details(db, row, instance, privileged=_is_admin_principal(principal))
 
 
 @router.delete(
@@ -936,7 +942,7 @@ async def test_instance(
 
 class SonosRecovery(BaseModel):
     confirmation: str
-    verified_high_water: int | None = Field(None, strict=True, ge=0, lt=2**53)
+    model_config = {"extra": "forbid"}
 
 
 @router.post(
@@ -952,9 +958,9 @@ async def recover_sonos(
     if not instance or instance.adapter_type != "SONOS":
         raise HTTPException(404, "No running Sonos instance")
     try:
-        await instance.recover(body.confirmation, body.verified_high_water)
+        await instance.recover(body.confirmation)
     except Exception as exc:
-        raise HTTPException(409, "Recheck player and sender history") from exc
+        raise HTTPException(409, "Recheck the player and refresh confirmation") from exc
     return instance.diagnostics()
 
 
@@ -986,7 +992,7 @@ async def restart_instance_route(
 
     row = await db.fetchone("SELECT * FROM adapter_instances WHERE id=?", (str(instance_id),))
     instance = adapter_registry.get_instance_by_id(str(instance_id))
-    return _instance_out(row, instance, privileged=_is_admin_principal(principal))
+    return await _instance_details(db, row, instance, privileged=_is_admin_principal(principal))
 
 
 @router.post(

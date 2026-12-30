@@ -1150,7 +1150,7 @@ watch(selectedAdapterType, type => {
 })
 
 const sonosMetrics = ref({})
-const sonosMode = computed(() => selectedInstance.value?.config?.clip_enabled ? 'fixed' : selectedInstance.value?.config?.playback || 'read')
+const sonosMode = computed(() => selectedInstance.value?.config?.playback || 'read')
 function sonosUnavailable(spec) {
   return spec.type !== props.dpDataType || (spec.mode !== 'read' && spec.mode !== sonosMode.value)
 }

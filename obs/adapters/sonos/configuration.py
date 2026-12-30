@@ -16,15 +16,15 @@ async def check_writer(db, owner, config, enabled):
 
     try:
         cfg = SonosConfig.model_validate(config)
-        if not enabled or cfg.mode == "read":
+        if not enabled or cfg.playback == "read":
             return
         rows = await db.fetchall("SELECT config FROM adapter_instances WHERE adapter_type='SONOS' AND enabled=1 AND id<>?", (owner,))
         for row in rows:
             other = json.loads(row["config"])
-            if other.get("player_id", "").strip() == cfg.player_id and (other.get("clip_enabled") or other.get("playback") == "native"):
+            if other.get("player_id", "").strip() == cfg.player_id and other.get("playback") == "native":
                 raise ValueError("Player already has an enabled Sonos writer")
         for row in await db.fetchall("SELECT * FROM adapter_bindings WHERE adapter_instance_id=? AND enabled=1", (owner,)):
-            validate(_row_to_binding(row), cfg.mode)
+            validate(_row_to_binding(row), cfg.playback)
     except ValueError as exc:
         raise HTTPException(422, "Invalid Sonos writer or incompatible bindings") from exc
 
@@ -63,7 +63,7 @@ async def check_binding(db, kind, owner, dp_id, bid, fields):
         row = await db.fetchone("SELECT config FROM adapter_instances WHERE id=? AND adapter_type='SONOS'", (str(owner),))
         if not row:
             raise ValueError("Missing Sonos instance")
-        mode = SonosConfig.model_validate_json(row["config"]).mode
+        mode = SonosConfig.model_validate_json(row["config"]).playback
         binding = AdapterBinding.model_validate({**fields, "id": bid, "adapter_type": kind, "datapoint_id": dp_id, "adapter_instance_id": owner})
         key = validate(binding, mode)
         if protected or METRICS[key]["mode"] != "read" and siblings:
@@ -76,3 +76,17 @@ async def check_binding(db, kind, owner, dp_id, bid, fields):
             raise ValueError("Duplicate Sonos command")
     except ValueError as exc:
         raise HTTPException(422, "Invalid or competing Sonos binding") from exc
+
+
+async def diagnostics(db, owner, instance):
+    """Admin only. A stopped or read-only instance can still own an unfinished effect."""
+    from .storage import pending_effect
+
+    result = instance.diagnostics() if instance else None
+    if instance and instance.admitting and not instance.blocked:
+        return result
+    player = instance._cfg.player_id if instance and instance.blocked else None
+    effect = await pending_effect(db, owner, player)
+    if effect:
+        return {**(result or {"reason": "disabled"}), "pending": True, "pending_effect": effect}
+    return result

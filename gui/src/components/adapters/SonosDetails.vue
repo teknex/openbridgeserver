@@ -5,21 +5,33 @@
       <p>{{ $t('adapters.sonos.state.' + state.reason) }}</p>
       <p>{{ $t('adapters.sonos.poll') }} {{ state.last_poll || '—' }} · {{ $t('adapters.sonos.change') }} {{ state.last_change || '—' }}</p>
       <p v-if="last" class="break-words">
-        {{ $t('adapters.sonos.last') }} {{ last.time }} · {{ last.op }} {{ last.episode }} {{ last.order }}
+        {{ $t('adapters.sonos.last') }} {{ last.time }} · {{ last.op }} {{ last.session }} / {{ last.episode }}<template v-if="last.order">/{{ last.order }}</template>
         · {{ last.number }} · {{ last.phase }} {{ last.reason }}
       </p>
-      <div v-if="state.uncertain || state.pending" class="p-3 border rounded space-y-2">
-        <p v-if="state.pending">{{ $t('adapters.sonos.pending') }}</p>
-        <label v-if="state.uncertain" class="block">
-          {{ $t('adapters.sonos.bound', { n: state.high_water }) }}
-          <input v-model.number="bound" type="number" class="input" :min="state.high_water" step="1" />
-        </label>
-        <label class="flex items-center gap-2">
-          <input v-model="confirmed" type="checkbox" /> {{ $t('adapters.sonos.confirm') }}
-        </label>
-        <button type="button" class="btn-secondary" :disabled="!eligible || saving" @click="recover">{{ $t('adapters.sonos.recover') }}</button>
+      <div v-if="state.pending" class="p-3 border rounded space-y-2">
+        <p class="font-semibold">{{ $t('adapters.sonos.pending') }}</p>
+        <p v-if="effect" class="break-words">
+          {{ effect.player }} · {{ effect.number }} · {{ effect.phase }} ·
+          <template v-if="effect.session">{{ effect.session }} / {{ effect.episode }}/{{ effect.order }}</template>
+          <template v-else>{{ $t('adapters.sonos.noKey') }}</template>
+        </p>
+        <p>{{ $t('adapters.sonos.action') }}</p>
+        <template v-if="state.confirmation">
+          <label class="flex items-center gap-2">
+            <input v-model="confirmed" type="checkbox" /> {{ $t('adapters.sonos.confirm') }}
+          </label>
+          <button type="button" class="btn-secondary" :disabled="!confirmed || saving" @click="recover">{{ $t('adapters.sonos.recover') }}</button>
+        </template>
+        <p v-else>{{ $t('adapters.sonos.manual') }}</p>
       </div>
     </template>
+    <div v-if="retired.length">
+      <p>{{ $t('adapters.sonos.retired') }}</p>
+      <RouterLink v-for="b in retired" :key="b.binding_id" class="block underline break-all"
+        :to="{ name: 'DataPointDetail', params: { id: b.datapoint_id } }">
+        {{ b.datapoint_name }} · {{ b.config.metric }}
+      </RouterLink>
+    </div>
     <p v-if="failed" role="alert">{{ $t('adapters.sonos.failure') }}</p>
     <ul class="divide-y divide-slate-300 dark:divide-slate-700">
       <li v-for="(spec, key) in metrics" :key="key" class="py-2 grid gap-1 sm:grid-cols-2">
@@ -47,15 +59,14 @@ const bindings = ref([])
 const failed = ref(false)
 const saving = ref(false)
 const confirmed = ref(false)
-const bound = ref('')
 const state = computed(() => props.instance.sonos)
 const last = computed(() => state.value?.last_result)
-const eligible = computed(() => confirmed.value && (!state.value.uncertain ||
-  (Number.isSafeInteger(bound.value) && bound.value >= state.value.high_water)))
+const effect = computed(() => state.value?.pending_effect)
+const retired = computed(() => bindings.value.filter(b =>
+  !b.enabled && ['clip_play', 'clip_cancel', 'clip_status'].includes(b.config.metric)))
 
 watch(() => state.value?.confirmation, () => {
   confirmed.value = false
-  bound.value = ''
 })
 
 watch([() => props.instance.id, () => props.instance.bindings], async ([id], _, cleanup) => {
@@ -78,7 +89,6 @@ async function recover() {
   try {
     await adapterApi.recoverSonos(props.instance.id, {
       confirmation: state.value.confirmation,
-      verified_high_water: state.value.uncertain ? bound.value : null,
     })
     failed.value = false
     emit('refresh')

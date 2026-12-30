@@ -1,6 +1,5 @@
 """Local Sonos through normal instance, binding and value routes with a disposable broker."""
 
-import asyncio
 import uuid
 
 import pytest
@@ -9,7 +8,7 @@ from sonos_websocket import exception
 from obs.adapters.registry import get_instance_by_id
 from obs.core.event_bus import DataValueEvent, get_event_bus
 from tests.integration.conftest import assert_datapoint_shape, assert_value_out_shape
-from tests.sonos_player import CLIP_CONFIG, CONFIG, OTHER, PLAYER, AudioPlayer, snapshot, synthetic_player, until  # noqa: F401
+from tests.sonos_player import CONFIG, OTHER, PLAYER, AudioPlayer, snapshot, synthetic_player, until  # noqa: F401
 from tests.sonos_sheet import receipt_graph as _receipt_graph
 
 pytestmark = pytest.mark.integration
@@ -43,9 +42,6 @@ async def test_local_player_bindings(api, player):
     assert set(schema["required"]) == {"host", "player_id"}
     schema = await api("GET", "adapters/SONOS/binding-schema")
     assert set(schema["properties"]["metric"]["enum"]) == set(expected) | {
-        "clip_play",
-        "clip_cancel",
-        "clip_status",
         "audio_request",
         "audio_cancel",
         "audio_ready",
@@ -111,79 +107,6 @@ async def test_local_player_bindings(api, player):
         assert not player.sockets and len(events) == 19
     finally:
         bus.unsubscribe(DataValueEvent, record)
-        await api("DELETE", route, status=204)
-        for path in points.values():
-            await api("DELETE", path, status=204)
-
-
-async def test_clip_commands_through_datapoints(api, player):
-    payload = {"name": "Studio clips", "adapter_type": "SONOS", "config": CLIP_CONFIG, "enabled": False}
-    if not hasattr(exception, "SonosCommandOutcomeUnknown"):
-        await api("POST", "adapters/instances", payload, 422)
-        assert not player.calls
-        return
-    device = AudioPlayer(player)
-    device.before_load, device.after_load = device.after_load, ()
-    device.before_cancel, device.after_cancel = device.after_cancel, ()
-    instance = await api("POST", "adapters/instances", payload, 201)
-    route = f"adapters/instances/{instance['id']}"
-    points = {}
-    try:
-        for metric in ("clip_play", "clip_cancel", "clip_status", "audio_clip"):
-            source = metric in ("clip_status", "audio_clip")
-            dp = await api("POST", "datapoints/", {"name": f"Sonos-{metric}", "data_type": "STRING" if source else "INTEGER"}, 201)
-            path = points[metric] = f"datapoints/{dp['id']}"
-            binding = {"adapter_instance_id": instance["id"], "direction": "SOURCE" if source else "DEST", "config": {"metric": metric}}
-            await api("POST", path + "/bindings", binding | {"direction": "BOTH"}, 422)
-            await api("POST", path + "/bindings", binding, 201)
-
-        player.household = None
-        player.control_id = "Sonos_test"
-        await api("PATCH", route, {"enabled": True})
-        adapter = get_instance_by_id(instance["id"])
-
-        async def write(metric, value):
-            await api("POST", points[metric] + "/value", {"value": value}, 204)
-
-        async def expect(status):
-            async with asyncio.timeout(3):
-                while (await api("GET", points["clip_status"] + "/value"))["value"] != status:
-                    await asyncio.sleep(0.01)
-
-        await write("clip_play", 42)
-        await expect("42:active")
-        await write("clip_cancel", 41)
-        await write("clip_cancel", 42)
-        await expect("42:dismissed")
-        assert player.status_reads == player.calls.count("probe") == 1
-        assert player.clips[-1][1] == {"id": "owned"}
-
-        device.load = [{"success": True}, {"id": ""}]
-        await write("clip_play", 43)
-        await expect("43:load_unknown")
-        await write("clip_cancel", 43)
-        await write("clip_cancel", 44)
-        await api("POST", route + "/restart")
-        adapter = get_instance_by_id(instance["id"])
-        await write("clip_play", 43)
-        await write("clip_play", 44)
-        assert adapter._playback is None
-        assert adapter.blocked
-        await api("POST", route + "/sonos/recover", {"confirmation": adapter.confirmation})
-        device.load = [{"success": True}, {"id": "next"}]
-        device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
-        await write("clip_play", 45)
-        await expect("45:done")
-        device.load = [{"success": True, "response": "cancelAudioClip"}, {"id": "foreign"}]
-        await write("clip_play", 46)
-        await expect("46:load_unknown")
-        await write("clip_cancel", 46)
-        await api("POST", route + "/sonos/recover", {"confirmation": "stale"}, 409)
-        await api("POST", route + "/sonos/recover", {"confirmation": adapter.confirmation})
-        assert player.calls.count("loadAudioClip") == 4 and player.calls.count("cancelAudioClip") == 1
-        await api("PATCH", route, {"enabled": False})
-        assert not player.sockets
-    finally:
         await api("DELETE", route, status=204)
         for path in points.values():
             await api("DELETE", path, status=204)
@@ -377,26 +300,38 @@ async def test_two_receipt_waits(api, missing):
             await api("DELETE", "datapoints/" + dp, status=204)
 
 
-async def test_import_cannot_rewind_or_partially_arm(api, player):
-    if not hasattr(exception, "SonosCommandOutcomeUnknown"):
-        pytest.skip("Requires the pinned client")
-    device = AudioPlayer(player)
-    device.after_load = (snapshot(("owned", "DONE")),)
-    instance = await api("POST", "adapters/instances", {"name": "Import", "adapter_type": "SONOS", "config": CLIP_CONFIG, "enabled": True}, 201)
-    owner = instance["id"]
+async def test_retired_commands_and_partial_import(api, player):
+    payload = {"name": "Import", "adapter_type": "SONOS", "config": CONFIG | {"playback": "native"}, "enabled": True}
+    legacy = CONFIG | {"clip_enabled": True, "clip_url": "https://example.invalid/old.mp3", "clip_volume": 20}
+    await api("POST", "adapters/instances", payload | {"config": legacy}, 422)
+    reader = (await api("POST", "adapters/instances", payload | {"config": CONFIG, "name": "Reader"}, 201))["id"]
+    owner = (await api("POST", "adapters/instances", payload, 201))["id"]
     route = "adapters/instances/" + owner
-    dp = await api("POST", "datapoints/", {"name": "Import" + uuid.uuid4().hex, "data_type": "INTEGER"}, 201)
-    path = "datapoints/" + dp["id"]
+    point = await api("POST", "datapoints/", {"name": uuid.uuid4().hex, "data_type": "STRING"}, 201)
+    path = "datapoints/" + point["id"]
     try:
-        payload = {"adapter_instance_id": owner, "direction": "DEST", "config": {"metric": "clip_play"}}
-        binding = await api("POST", path + "/bindings", payload, 201)
-        await api("POST", path + "/value", {"value": 40}, 204)
-        await until(lambda: get_instance_by_id(owner)._clip_status == "40:done_without_active")
+        await api("PATCH", route, {"config": legacy}, 422)
+        await api("POST", route + "/sonos/recover", {"confirmation": "stale", "verified_high_water": 1}, 422)
+        dest = {"adapter_instance_id": owner, "direction": "DEST"}
+        for metric in ("clip_play", "clip_cancel", "clip_status"):
+            await api("POST", path + "/bindings", dest | {"config": {"metric": metric}}, 422)
+        binding = await api("POST", path + "/bindings", dest | {"config": {"metric": "audio_request"}}, 201)
+        await api("POST", path + "/value", {"value": "42"}, 204)
+        assert get_instance_by_id(owner).last_result["reason"] == "invalid"
+        from obs.db.database import get_db
+
+        retired = str(uuid.uuid4())
+        await get_db().execute_and_commit(
+            """INSERT INTO adapter_bindings(id,datapoint_id,adapter_type,adapter_instance_id,direction,config,enabled,created_at,updated_at)
+               VALUES(?,?,'SONOS',?,'SOURCE','{"metric":"clip_status"}',0,'t','t')""",
+            (retired, point["id"], owner),
+        )
+        links = await api("GET", route + "/bindings")
+        assert any(b["binding_id"] == retired and not b["enabled"] and b["datapoint_id"] == point["id"] for b in links)
+        await api("PATCH", path + "/bindings/" + retired, {"enabled": True}, 422)
         exported = await api("GET", "config/export")
-        assert not any(s["key"].startswith("sonos.") for s in exported["app_settings"])
-        body = {
-            "obs_version": exported["obs_version"],
-            "exported_at": exported["exported_at"],
+        assert all(b["id"] != retired for b in exported["bindings"])
+        body = {k: exported[k] for k in ("obs_version", "exported_at")} | {
             "datapoints": [],
             "logic_graphs": [],
             "bindings": [b for b in exported["bindings"] if b["id"] == binding["id"]],
@@ -404,12 +339,15 @@ async def test_import_cannot_rewind_or_partially_arm(api, player):
             "app_settings": [{"key": "sonos.last_request." + owner, "value": "1"}],
         }
         assert not (await api("POST", "config/import", body))["errors"]
-        assert get_instance_by_id(owner).high_water == 40
-        await api("POST", path + "/value", {"value": 40}, 204)
+        assert (await api("GET", route))["enabled"]
         body["bindings"][0]["send_on_change"] = True
         assert (await api("POST", "config/import", body))["errors"]
         assert not (await api("GET", route))["enabled"]
-        assert get_instance_by_id(owner) is None and player.calls.count("loadAudioClip") == 1
+        body["adapter_instances"][0]["config"] = legacy
+        body["bindings"][0]["config"] = {"metric": "clip_play"}
+        assert (await api("POST", "config/import", body))["errors"]
+        assert get_instance_by_id(owner) is None and not player.clips
     finally:
         await api("DELETE", route, status=204)
         await api("DELETE", path, status=204)
+        await api("DELETE", "adapters/instances/" + reader, status=204)

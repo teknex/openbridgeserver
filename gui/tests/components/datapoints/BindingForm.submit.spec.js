@@ -5,7 +5,7 @@ let createBinding
 let updateBinding
 
 const ALL_INSTANCES = [
-  { id: 'sonos-2',  name: 'Sonos Clips',       adapter_type: 'SONOS', config: { clip_enabled: true } },
+  { id: 'sonos-2',  name: 'Sonos Clips',       adapter_type: 'SONOS', config: { playback: 'native' } },
   { id: 'sonos-1',  name: 'Sonos Test',        adapter_type: 'SONOS' },
   { id: 'mqtt-1',   name: 'MQTT Test',         adapter_type: 'MQTT' },
   { id: 'knx-1',    name: 'KNX Test',           adapter_type: 'KNX' },
@@ -38,11 +38,11 @@ beforeEach(() => {
     dpApi: { createBinding, updateBinding },
     adapterApi: {
       bindingSchema: vi.fn().mockResolvedValue({ data: { metrics: Object.fromEntries(
-        ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip', 'clip_play', 'clip_cancel', 'clip_status', 'audio_request', 'audio_cancel', 'audio_status', 'audio_ready']
+        ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip', 'audio_request', 'audio_cancel', 'audio_status', 'audio_ready']
           .map((key, i) => [key, {
-            type: [0, 3].includes(i) ? 'BOOLEAN' : [2, 6, 7].includes(i) ? 'INTEGER' : 'STRING',
-            direction: [6, 7, 9, 10].includes(i) ? 'DEST' : 'SOURCE',
-            mode: i < 6 ? 'read' : i < 9 ? 'fixed' : 'native',
+            type: [0, 3].includes(i) ? 'BOOLEAN' : i === 2 ? 'INTEGER' : 'STRING',
+            direction: [6, 7].includes(i) ? 'DEST' : 'SOURCE',
+            mode: i < 6 ? 'read' : 'native',
           }]),
       ) } }),
       listInstances:      vi.fn().mockResolvedValue({ data: ALL_INSTANCES }),
@@ -84,9 +84,9 @@ async function submit(wrapper) {
 
 describe('BindingForm — Sonos', () => {
   it('blocks a write after an incompatible instance switch or an unavailable schema', async () => {
-    const w = await mountForm({ dpDataType: 'INTEGER' })
+    const w = await mountForm({ dpDataType: 'STRING' })
     await selectInstance(w, 'sonos-2')
-    await w.get('#sonos-metric').setValue('clip_play')
+    await w.get('#sonos-metric').setValue('audio_request')
     await selectInstance(w, 'sonos-1')
     await submit(w)
     expect(createBinding).not.toHaveBeenCalled()
@@ -102,9 +102,9 @@ describe('BindingForm — Sonos', () => {
   })
 
   it('rejects a change filter that could drop a repeat', async () => {
-    const w = await mountForm({ dpDataType: 'INTEGER', initial: {
+    const w = await mountForm({ dpDataType: 'STRING', initial: {
       id: 'legacy', adapter_type: 'SONOS', adapter_instance_id: 'sonos-2',
-      direction: 'DEST', enabled: true, send_on_change: true, config: { metric: 'clip_play' },
+      direction: 'DEST', enabled: true, send_on_change: true, config: { metric: 'audio_request' },
     } })
     await submit(w)
     expect(updateBinding).not.toHaveBeenCalled()
@@ -120,7 +120,7 @@ describe('BindingForm — Sonos', () => {
     const select = w.get('#sonos-metric')
     expect(select.findAll('option').map(o => o.element.value)).toEqual([
       'available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip',
-      'clip_play', 'clip_cancel', 'clip_status', 'audio_request', 'audio_cancel', 'audio_status', 'audio_ready',
+      'audio_request', 'audio_cancel', 'audio_status', 'audio_ready',
     ])
     expect(w.get('option[value="audio_request"]').element.disabled).toBe(true)
     await select.setValue('audio_clip')
@@ -131,8 +131,8 @@ describe('BindingForm — Sonos', () => {
     w.unmount()
   })
 
-  it.each([['clip_play', 'DEST'], ['clip_cancel', 'DEST'], ['clip_status', 'SOURCE']])('binds %s with its required direction', async (metric, direction) => {
-    const w = await mountForm({ dpDataType: direction === 'DEST' ? 'INTEGER' : 'STRING' })
+  it.each([['audio_request', 'DEST'], ['audio_cancel', 'DEST'], ['audio_status', 'SOURCE']])('binds %s with its required direction', async (metric, direction) => {
+    const w = await mountForm({ dpDataType: 'STRING' })
     await selectInstance(w, 'sonos-2')
     await w.get('#sonos-metric').setValue(metric)
     await submit(w)
@@ -147,11 +147,11 @@ describe('BindingForm — Sonos', () => {
   it('preserves an existing command while playback is disabled', async () => {
     const w = await mountForm({ initial: {
       id: 'b2', adapter_type: 'SONOS', adapter_instance_id: 'sonos-1',
-      direction: 'DEST', config: { metric: 'clip_cancel' }, enabled: true,
+      direction: 'DEST', config: { metric: 'audio_cancel' }, enabled: true,
     } })
-    expect(w.get('#sonos-metric').element.value).toBe('clip_cancel')
+    expect(w.get('#sonos-metric').element.value).toBe('audio_cancel')
     await submit(w)
-    expect(updateBinding.mock.calls[0][2]).toMatchObject({ direction: 'DEST', config: { metric: 'clip_cancel' } })
+    expect(updateBinding.mock.calls[0][2]).toMatchObject({ direction: 'DEST', config: { metric: 'audio_cancel' } })
     w.unmount()
   })
 

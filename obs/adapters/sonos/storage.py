@@ -30,8 +30,25 @@ async def load(owner, player):
     db = get_db()
     row = await db.fetchone("SELECT * FROM sonos_state WHERE instance=?", (owner,))
     pending = await db.fetchone("SELECT * FROM sonos_effects WHERE player=? OR instance=?", (player, owner))
-    last = await db.fetchone("SELECT value FROM app_settings WHERE key=?", ("sonos.last_request." + owner,))
-    return dict(row or {}), dict(pending or {}), int(last["value"]) if last else 0
+    return dict(row or {}), dict(pending or {})
+
+
+async def pending_effect(db, owner, player):
+    """Project durable evidence without disclosing a clip ID or the stored request."""
+    from .contract import Play
+
+    row = await db.fetchone(
+        "SELECT player, number, phase, event FROM sonos_effects WHERE instance=? OR player=? ORDER BY instance=? DESC LIMIT 1",
+        (owner, player, owner),
+    )
+    if not row:
+        return None
+    detail = {key: row[key] for key in ("player", "number", "phase")}
+    try:
+        request = Play.model_validate_json(row["event"] or "")
+    except ValueError:
+        return detail
+    return detail | request.model_dump(include={"session", "episode", "order"})
 
 
 async def begin(owner, player, binding, number, event, deadline):
@@ -55,20 +72,12 @@ async def effect(player, owner, number, phase, clip=None):
             await db.execute("DELETE FROM sonos_effects " + match, args)
 
 
-async def recover(owner, player, bound):
+async def recover(owner, player):
     db = get_db()
     async with db.transaction():
         if await db.fetchone("SELECT 1 FROM sonos_effects WHERE instance=? AND player<>?", (owner, player)):
             raise ValueError("Reconcile the original player first")
         await db.execute("DELETE FROM sonos_effects WHERE player=?", (player,))
-        if bound is not None:
-            last = "sonos.last_request." + owner
-            await db.execute(
-                """INSERT INTO app_settings(key,value) VALUES(?,?)
-                ON CONFLICT(key) DO UPDATE SET value=max(cast(value AS INTEGER),?)""",
-                (last, str(bound), bound),
-            )
-            await db.execute("UPDATE sonos_state SET uncertain=0 WHERE instance=?", (owner,))
 
 
 async def valid_topology(owner, bindings):

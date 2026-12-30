@@ -10,7 +10,7 @@ vi.mock('axios', () => ({ default: { create: () => client } }))
 describe('Sonos instance actions', () => {
   it('uses the same instance for the permitted objects and verified recovery', async () => {
     const { adapterApi } = await import('@/api/client')
-    const evidence = { confirmation: 'current', verified_high_water: 42 }
+    const evidence = { confirmation: 'current' }
     await adapterApi.instanceBindings('studio')
     await adapterApi.recoverSonos('studio', evidence)
     expect(client.get).toHaveBeenCalledWith('/adapters/instances/studio/bindings')

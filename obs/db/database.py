@@ -1618,6 +1618,33 @@ async def _migration_v62_sonos(conn):
             await conn.execute("INSERT OR IGNORE INTO sonos_state(instance,uncertain) SELECT id,1 FROM adapter_instances WHERE adapter_type='SONOS'")
 
 
+async def _migration_v63_retire_sonos_fixed(conn):
+    """Keep objects, catalogue numbering and unresolved effects, including legacy ones."""
+    async with conn.execute("SELECT name FROM sqlite_master WHERE type='table'") as cursor:
+        tables = {row[0] for row in await cursor.fetchall()}
+    if "adapter_instances" in tables:
+        await conn.execute("""
+            UPDATE adapter_instances SET config=json_remove(
+                CASE WHEN json_extract(config,'$.clip_enabled')
+                     THEN json_set(config,'$.playback','read') ELSE config END,
+                '$.clip_enabled','$.clip_url','$.clip_volume')
+            WHERE adapter_type='SONOS' AND json_valid(config)
+        """)
+    async with conn.execute("PRAGMA table_info(adapter_bindings)") as cursor:
+        columns = {row[1] for row in await cursor.fetchall()}
+    if {"adapter_type", "enabled", "config"} <= columns:
+        await conn.execute("""
+            UPDATE adapter_bindings SET enabled=0
+            WHERE adapter_type='SONOS' AND json_valid(config) AND json_extract(config,'$.metric') IN ('clip_play','clip_cancel','clip_status')
+        """)
+    if "app_settings" in tables:
+        await conn.execute("DELETE FROM app_settings WHERE key GLOB 'sonos.last_request.*' OR key GLOB 'sonos.cancelled.*'")
+    # A fixed integer result has no catalogue operation or session.
+    await conn.execute("UPDATE sonos_state SET result=NULL WHERE json_valid(result) AND json_extract(result,'$.op') IS NULL")
+    # Historical v62 can run again on a restored schema. Keep its column inert.
+    await conn.execute("UPDATE sonos_state SET uncertain=0 WHERE uncertain<>0")
+
+
 # List of (version, sql_or_callable) tuples — append new migrations here
 MIGRATIONS: list[tuple[int, str | Callable]] = [
     (1, _MIGRATION_V1),
@@ -1684,6 +1711,7 @@ MIGRATIONS: list[tuple[int, str | Callable]] = [
     (60, _migration_v60_knx_imported_dpts),
     (61, _MIGRATION_V61_AUDIO),
     (62, _migration_v62_sonos),
+    (63, _migration_v63_retire_sonos_fixed),
 ]
 
 

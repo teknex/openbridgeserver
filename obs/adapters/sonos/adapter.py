@@ -14,7 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import aiohttp
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 try:
     from soco import SoCo
@@ -30,7 +30,6 @@ from obs.adapters.registry import register
 from obs.core.event_bus import DataValueEvent, EventOrigin, endpoint_address
 from obs.core.formula import apply_formula
 from obs.core.transformation import apply_value_map
-from obs.db.database import get_db
 from obs.models.binding import AdapterBinding
 
 from . import storage
@@ -52,24 +51,10 @@ class SonosConfig(BaseModel):
     playback: Literal["read", "native"] = "read"
     volume_limit: int = Field(default=30, ge=1, le=100, strict=True)
 
-    @property
-    def mode(self):
-        return "fixed" if self.clip_enabled else self.playback
-
-    clip_enabled: bool = Field(default=False, strict=True)
-    clip_url: str = ""
-    clip_volume: int = Field(default=0, ge=0, le=100, strict=True)
-
     @model_validator(mode="after")
-    def validate_clip(self):
-        if self.clip_enabled and self.playback != "read":
-            raise ValueError("Choose one playback mode")
-        if self.mode != "read" and not hasattr(exception, "SonosCommandOutcomeUnknown"):
+    def validate_playback(self):
+        if self.playback != "read" and not hasattr(exception, "SonosCommandOutcomeUnknown"):
             raise ValueError("AudioClip requires a sonos-websocket client that never retries playback")
-        if self.clip_enabled:
-            url = HttpUrl(self.clip_url)
-            if url.username or url.password or not self.clip_volume:
-                raise ValueError("AudioClip requires a credential-free URL and explicit volume (1–100)")
         return self
 
 
@@ -143,16 +128,14 @@ class SonosAdapter(AdapterBase):
         super().__init__(event_bus, config, **kwargs)
         self.dependency = "" if SoCo else "soco"
         config = self._config
-        if not hasattr(exception, "SonosCommandOutcomeUnknown") and (config.get("clip_enabled") or config.get("playback") == "native"):
+        if not hasattr(exception, "SonosCommandOutcomeUnknown") and config.get("playback") == "native":
             self.dependency = "websocket"
-            config = {**config, "clip_enabled": False, "playback": "read"}
+            config = {**config, "playback": "read"}
         self._cfg = SonosConfig.model_validate(config)
         self.owner = str(self._instance_id)
         self.audio = Announcements(self)
         self.last_poll = self.last_change = self.last_result = None
         self.blocked = False
-        self.uncertain = False
-        self.high_water = 0
         self.admitting = False
         self.confirmation = uuid.uuid4().hex
         self._task: asyncio.Task | None = None
@@ -163,9 +146,6 @@ class SonosAdapter(AdapterBase):
         self._reads = asyncio.Lock()
         self._discovery = asyncio.Lock()
         self._commands = asyncio.Lock()
-        self._request: ClipRequest | None = None
-        self._playback: asyncio.Task | None = None
-        self._clip_status: str | None = None
 
     @staticmethod
     def validate_binding_direction(binding_config: SonosBindingConfig, direction: str) -> None:
@@ -184,20 +164,18 @@ class SonosAdapter(AdapterBase):
             return self.dependency
         if not self._state.get("available"):
             return "unreachable"
-        if self._cfg.mode == "read":
+        if self._cfg.playback == "read":
             return "disabled"
-        if self.blocked or self.uncertain:
+        if self.blocked:
             return "recovery"
         if not self.admitting:
             return "bindings"
-        if self.audio.active or self.audio.replacement or self._request:
+        if self.audio.active or self.audio.replacement:
             return "busy"
         if self._state["mute"]:
             return "muted"
         if self._state["group_members"] != self._cfg.player_id:
             return "grouped"
-        if self._cfg.clip_enabled and "audio_clip" not in self._state:
-            return "preflight"
         if self._state.get("audio_clip") != "supported":
             return "unsupported" if self._state.get("audio_clip") == "unsupported" else "unknown"
         return "ready"
@@ -207,7 +185,7 @@ class SonosAdapter(AdapterBase):
         active = self.audio.active
         return {
             "v": 1,
-            "mode": self._cfg.mode,
+            "mode": self._cfg.playback,
             "session": self.audio.session,
             "ready": reason == "ready",
             "reason": reason,
@@ -219,12 +197,10 @@ class SonosAdapter(AdapterBase):
         return {
             "reason": self.reason(),
             "pending": self.blocked,
-            "uncertain": self.uncertain,
             "last_poll": self.last_poll,
             "last_change": self.last_change,
             "last_result": self.last_result,
-            "high_water": self.high_water,
-            "confirmation": self.confirmation,
+            "confirmation": self.confirmation if self.admitting else None,
         }
 
     async def ready(self):
@@ -246,19 +222,10 @@ class SonosAdapter(AdapterBase):
             if b.config["metric"] == "audio_status":
                 await self._publish_metric(b, payload=json.dumps(result))
 
-    async def recover(self, confirmation, bound):
+    async def recover(self, confirmation):
         async with self._commands:
-            if (
-                not self.admitting
-                or confirmation != self.confirmation
-                or self.audio.active
-                or self.audio.replacement
-                or self._request
-                or not (self.blocked or self.uncertain)
-                or self.uncertain
-                and (bound is None or bound < self.high_water)
-            ):
-                raise ValueError("Stale confirmation or incomplete sender history")
+            if not self.admitting or confirmation != self.confirmation or self.audio.active or self.audio.replacement or not self.blocked:
+                raise ValueError("Stale confirmation or unavailable player")
             self.admitting = False
         try:
             state = await self._read()
@@ -270,10 +237,8 @@ class SonosAdapter(AdapterBase):
             async with self._commands:
                 if confirmation != self.confirmation or not self._task:
                     raise ValueError("Changed player")
-                await storage.recover(self.owner, self._cfg.player_id, bound if self.uncertain else None)
-                if self.uncertain:
-                    self.high_water = bound
-                self.blocked = self.uncertain = False
+                await storage.recover(self.owner, self._cfg.player_id)
+                self.blocked = False
                 self.audio = Announcements(self)
                 self.confirmation = uuid.uuid4().hex
         finally:
@@ -281,10 +246,9 @@ class SonosAdapter(AdapterBase):
             self._refresh.set()
 
     async def activate(self):
-        if self._cfg.mode == "read" or not any(b.direction == "DEST" for b in self._bindings):
+        if self._cfg.playback == "read" or not any(b.direction == "DEST" for b in self._bindings):
             return
-        state, pending, self.high_water = await storage.load(self.owner, self._cfg.player_id)
-        self.uncertain = self._cfg.clip_enabled and bool(state.get("uncertain"))
+        state, pending = await storage.load(self.owner, self._cfg.player_id)
         self.blocked = bool(pending)
         self.last_result = json.loads(state.get("result") or "null")
         if await storage.valid_topology(self.owner, self._bindings):
@@ -299,15 +263,12 @@ class SonosAdapter(AdapterBase):
         """Signal all owned clips before the registry starts waiting for disconnects."""
         self.admitting = False
         self.audio.inhibit()
-        if self._request:
-            self._request.cancel.set()
 
     async def quiesce(self):
         async with self._commands:
             self.admitting = False
             self.confirmation = uuid.uuid4().hex
         await self.audio.stop()
-        await self._stop_clip()
         self.audio = Announcements(self)
         if _writers.get(self._cfg.player_id) is self:
             del _writers[self._cfg.player_id]
@@ -318,7 +279,6 @@ class SonosAdapter(AdapterBase):
             poller.cancel()
             await self.quiesce()
             await asyncio.gather(poller, return_exceptions=True)
-            self._clip_status = None
             self._state.clear()
             self._sent.clear()
             await self._publish_status(False)
@@ -332,7 +292,7 @@ class SonosAdapter(AdapterBase):
             if not binding.enabled:
                 continue
             try:
-                key = validate(binding, self._cfg.mode)
+                key = validate(binding, self._cfg.playback)
                 if binding.direction == "DEST":
                     if binding.adapter_instance_id != self._instance_id or key in commands or binding.datapoint_id in commands:
                         raise ValueError("Competing command")
@@ -349,8 +309,6 @@ class SonosAdapter(AdapterBase):
 
     async def read(self, binding):
         metric = binding.config["metric"]
-        if metric == "clip_status":
-            return self._clip_status
         if metric == "audio_ready":
             return json.dumps(self.readiness())
         if metric == "audio_status":
@@ -365,128 +323,10 @@ class SonosAdapter(AdapterBase):
             or binding.direction != "DEST"
             or binding.adapter_instance_id != self._instance_id
             or binding not in self._bindings
-            or METRICS[metric]["mode"] != self._cfg.mode
+            or METRICS[metric]["mode"] != self._cfg.playback
         ):
             raise PermissionError("Sonos command disabled")
-        if self._cfg.playback == "native":
-            await self.audio.submit(binding, value)
-            return
-        async with self._commands:
-            if not self.admitting or self.uncertain:
-                return
-            if type(value) is not int or not 0 < value < 2**53:
-                raise ValueError("Expected a positive integer request number")
-            if self.blocked and metric != "clip_cancel":
-                return
-            if metric == "clip_cancel" and self._request and self._request.number == value:
-                self._request.cancel.set()
-                return
-            try:
-                if not await self._claim_play(value, cancel=metric == "clip_cancel"):
-                    return
-            except Exception:
-                self.block()
-                self.uncertain = True
-                raise
-            self.high_water = value
-            # The previous task may still be notifying a terminal-status
-            # subscriber that is submitting this very request.
-            if self._request is None:
-                self._request = ClipRequest(value, self._publish_clip)
-                self._request.binding = binding.id
-                self._playback = asyncio.create_task(self._play(self._request), name=f"sonos-clip-{self._instance_id}")
-                return
-        await self._publish_clip(value, "busy")
-
-    async def _claim_play(self, number: int, *, cancel: bool) -> bool:
-        """Remember early cancels without advancing the play sequence for unrelated requests."""
-        db = get_db()
-        last = f"sonos.last_request.{self._instance_id}"
-        prefix = f"sonos.cancelled.{self._instance_id}."
-        # Fixed width keeps the SQLite key range in numeric order up to 2**53 - 1.
-        key = f"{prefix}{number:016d}"
-        async with db.transaction():
-            row = await db.fetchone("SELECT value FROM app_settings WHERE key = ?", (last,))
-            if row and number <= int(row["value"]):
-                return False
-            if cancel:
-                await db.execute("INSERT OR IGNORE INTO app_settings(key, value) VALUES (?, '1')", (key,))
-                return False
-            if await db.fetchone("SELECT 1 FROM app_settings WHERE key = ?", (key,)):
-                return False
-            # Commit before device I/O, even when busy. The play sequence now
-            # rejects every lower number, so their individual records can go.
-            await db.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)", (last, str(number)))
-            await db.execute("DELETE FROM app_settings WHERE key BETWEEN ? AND ?", (prefix, key))
-            return True
-
-    async def _stop_clip(self) -> None:
-        async with self._commands:
-            playback = self._playback
-            if playback and self._request:
-                self._request.cancel.set()
-                if not self._request.sent:
-                    playback.cancel()
-        if playback and playback is not asyncio.current_task():
-            _, pending = await asyncio.wait([playback], timeout=2.8)
-            if pending:
-                playback.cancel()
-            await asyncio.gather(playback, return_exceptions=True)
-            if self._playback is playback:
-                self._request = None  # Also covers cancellation before the task started.
-
-    async def _publish_clip(self, number: int, status: str) -> None:
-        self._clip_status = f"{number}:{status}"
-        self.last_result = {"number": number, "phase": status, "time": now().isoformat()}
-        try:
-            await storage.outcome(self.owner, self.last_result)
-        except Exception:  # noqa: BLE001
-            self.block()
-        for binding in self._bindings:
-            if binding.config["metric"] == "clip_status":
-                await self._publish_metric(binding)
-
-    async def _play(self, request: ClipRequest) -> None:
-        result = None
-        try:
-            state = await self._read()
-            if state["mute"] or state["group_members"] != self._cfg.player_id:
-                return
-            async with self._client() as (client, capability):
-                if capability == "supported":
-
-                    async def prepare():
-                        state = await self._read()
-                        if not self.admitting or state["mute"] or state["group_members"] != self._cfg.player_id:
-                            return "skipped"
-                        try:
-                            await storage.begin(self.owner, self._cfg.player_id, request.binding, request.number, None, None)
-                        except Exception:  # noqa: BLE001 - even a failed commit could have reserved the player
-                            self.block()
-                            return "storage"
-                        request.pending = True
-
-                    async def record(phase, clip):
-                        await storage.effect(self._cfg.player_id, self.owner, request.number, phase, clip)
-
-                    request.before_load = prepare
-                    request.record = record
-                    result = await request.play(client, self._cfg.player_id, self._cfg.clip_url, self._cfg.clip_volume)
-        except Exception as exc:  # noqa: BLE001 - isolate device failures without logging stream URLs
-            logger.debug("Sonos clip request failed (%s)", type(exc).__name__)
-        finally:
-            result = result or request.failure
-            if getattr(request, "pending", False):
-                if result.endswith("_unknown"):
-                    self.block()
-                else:
-                    try:
-                        await storage.effect(self._cfg.player_id, self.owner, request.number, None)
-                    except Exception:  # noqa: BLE001
-                        self.block()
-                        result = "storage"
-            self._request = None
-            await self._publish_clip(request.number, result)
+        await self.audio.submit(binding, value)
 
     @asynccontextmanager
     async def _client(self):
@@ -503,7 +343,7 @@ class SonosAdapter(AdapterBase):
 
                 cleanup.push_async_callback(close)
                 capability = await _capability(client, self._cfg)
-                if self._cfg.mode != "read" and capability != "unknown":
+                if self._cfg.playback != "read" and capability != "unknown":
                     self._household = await client.get_household_id()
             yield client, capability
 
@@ -558,7 +398,7 @@ class SonosAdapter(AdapterBase):
         for binding in self._bindings:
             if self._refresh.is_set():
                 break  # reload during a read or publish: use the new bindings next pass
-            if binding.direction == "SOURCE" and binding.config["metric"] not in ("clip_status", "audio_status"):
+            if binding.direction == "SOURCE" and binding.config["metric"] != "audio_status":
                 await self._publish_metric(binding)
 
     async def _publish_metric(self, binding: AdapterBinding, *, payload=None) -> None:

@@ -6,7 +6,7 @@ Polling defaults to 30 seconds (5–3600). Admin shows the most recent successfu
 
 ## Choose one mode {#sonos-bindings}
 
-Start with catalogue playback off and fixed clips unchecked. Leave both off for read-only use. For a fixed clip, enter a trusted, credential-free URL and level 1–100 and enable the fixed clip only. For different announcements, select **Catalogue AudioClip**, leave fixed clips off and set a ceiling (default 30, maximum 100). Only one enabled writer may control a player. Ordinary playback could stop music and replace its source. It remains disabled because source ownership cannot be verified reliably.
+Leave playback off for read-only use. For announcements select **Catalogue AudioClip** and set the volume ceiling (default 30, maximum 100). Only one enabled writer may control a player. Ordinary playback stays disabled because OBS cannot reliably detect a change of source ownership.
 
 Create one object per metric. Select the instance and metric in the binding form. SOURCE means read from Sonos, DEST means send to Sonos. Leave formula, mapping, change filters, delta and throttle off for commands and replies. Use dedicated objects and a single authorised sender. MQTT /set and cached seeds cannot send commands.
 
@@ -18,8 +18,6 @@ Create one object per metric. Select the instance and metric in the binding form
 | `mute` | SOURCE BOOLEAN | Muted |
 | `group_members` | SOURCE STRING | Sorted player IDs |
 | `audio_clip` | SOURCE STRING | supported, unsupported or unknown |
-| `clip_play`, `clip_cancel` | DEST INTEGER | Fixed clip, positive increasing play number or exact cancellation number below 2⁵³ |
-| `clip_status` | SOURCE STRING | Fixed clip number and phase |
 | `audio_request`, `audio_cancel` | DEST STRING | One catalogue request or cancellation as JSON |
 | `audio_ready`, `audio_status` | SOURCE STRING | Session and readiness, or event result |
 
@@ -41,20 +39,11 @@ After completion press again with order 2 and its own deadline. Redelivery repea
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
-### Track overlapping receipts
+### Check each receipt
 
-Use a separate sheet per player. A trusted source assigns a fresh episode token on Start and a strictly increasing serial to every deliberate input, including cancel and close. Preserve the serial, session, original UTC time and content on redelivery. The example uses a single ordered source whose serial survives restarts. Two identical button values alone cannot distinguish a new press from a duplicate.
+Remember the player, session, episode, order and operation before sending. Track overlapping events independently. Wait up to one second for a matching response on `audio_status`. A refusal counts as a response. If only B/1 answers, warn once for A/1. Send disarm immediately even while waiting. A late cancel reports the known outcome with `op=cancel`. It cannot turn a finished or uncertain play into an early cancellation.
 
-The tested sheet in `tests/sonos_sheet.py` uses the following wiring **instead of the direct write above**. Never connect both paths.
-
-1. Read the internal trigger, `audio_ready` and `audio_status` separately. Feed each value to a JSON Extractor with path `.`. Only the trigger's **changed** pulse may issue work. A Python Script checks the session and uses Memory to ignore previously consumed serials. Start assigns order 1. A repeat advances the order in the same episode. The latest permitted start is two seconds after the original press. A new session requires a new Start.
-2. Keep two receipt slots for play and two for cancel or close. Reserve a play slot before writing to `audio_request`. When both play slots are busy, report `capacity` with the key and skip the play.
-3. Wire the validated control pulse directly to `audio_cancel`. Send it once even when all slots are busy. Track the reply separately. A new input for a pending control key shares its original deadline. If a different key has no free control slot, report `receipt_untracked` with the key immediately. Check the player and pending cleanup. The command went out but the sheet cannot monitor its receipt.
-4. Use a Countdown and two Memory blocks per slot. One holds the key, the other tracks **running**. Store player ID, session, episode, order and operation together. Use a null order for a close in the stored key only.
-5. Wire the reservation pulse to **Start**, set **seconds** to 1 and select **ignore** for repeated starts. Keep persistence enabled for all three blocks and **resume** on server restart. Wire **Stop** to a fresh status matching the stored key and a phase valid for that operation. A refusal is a receipt. An acceptance for B/1 cannot release A/1.
-6. Wire **finished** to a warning using that slot's stored key. Reset both Memory blocks on **finished** or **aborted**. If the timer survives an edit but its key is lost, report the player and slot as `interrupted`. Report each missing receipt once. A missing reply can also mean a lost acknowledgement after a load. Never resend automatically.
-
-A compatible save and a clean restart preserve outstanding waits. An overdue wait warns on recovery. Warning delivery may follow the one-second deadline. After a crash or loss of sheet state, check the adapter's last result and pending cleanup before starting again. This example assumes validated inputs and does not establish the freshness of a raw device signal.
+A missing reply may mean the player already loaded the recording. Never retry automatically. A crash can lose a warning or produce it twice. After an interruption check the player and the original condition before issuing a new event in the current session.
 
 ## Evidence and recovery {#sonos-recovery}
 
@@ -62,6 +51,8 @@ A write submits a request. `received` confirms adapter receipt, `accepted` the p
 
 For `not_found`, verify the ID and recording after restore. For `delivery_disabled` check Audio settings. For `capacity` from the Audio resolver, wait for existing links to expire. A sheet capacity warning concerns occupied receipt slots. For errors or unknown delivery, check access from the player's LAN, including firewall and TLS. Browser preview uses a different route. No player download acknowledgement is available. Never paste delivery links into objects or logs.
 
-Before disabling or changing bindings, stop the sender and close the episode. On lost replies, shutdown or a pending effect, inspect the player and manually stop remaining audio. Verify identity and state, then use the administrator recovery action on the instance. It rechecks the player and releases stale ownership without playback. Refresh after a conflict. Restart invalidates the session and never repeats a command.
+Pause the sender and close the episode before changing bindings. In **Adapters**, compare the latest result with **Unresolved playback**. A refusal for B/1 can leave A/1 unresolved. Check the indicated player and stop any remaining announcement manually. If the event key is missing, use the player ID, internal number and phase. With catalogue playback and a command binding enabled on the original player, confirm the check as administrator and release the hold. OBS checks the player and clip slot without playback. Refresh after a conflict. Use a fresh session after recovery or restart.
 
-After an upgrade or uncertain database restore, verify the **highest number ever issued** in the fixed sender’s own records, including early cancels. Stop the sender and drain pending writes first. If OBS retained 40 but the sender issued 42, confirm 42, then resume with 43. With no trustworthy history, retire the old command objects and sender and create a new isolated instance with blank objects. Never attach old topics. Treat raw database copies as uncertain. For rollback inhibit writes and restore the matching application, full backup and sheets together. Check player state again before enabling writes.
+### Upgrade and rollback
+
+Pause senders and take a full backup first. Former fixed URL players become read-only. OBS disables the old integer commands and status bindings. Review their linked objects and sheets in **Adapters**. These disabled links stay local and are omitted from configuration exports. Use new dedicated catalogue bindings and explicitly enable playback. Never reconnect the old sender. For rollback keep writes off and restore the matching application, full backup and sheets together. Recheck the player before enabling writes.
