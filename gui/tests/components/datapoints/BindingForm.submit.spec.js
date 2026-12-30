@@ -83,6 +83,34 @@ async function submit(wrapper) {
 }
 
 describe('BindingForm — Sonos', () => {
+  it('blocks a write after an incompatible instance switch or an unavailable schema', async () => {
+    const w = await mountForm({ dpDataType: 'INTEGER' })
+    await selectInstance(w, 'sonos-2')
+    await w.get('#sonos-metric').setValue('clip_play')
+    await selectInstance(w, 'sonos-1')
+    await submit(w)
+    expect(createBinding).not.toHaveBeenCalled()
+    w.unmount()
+
+    const { adapterApi } = await import('@/api/client')
+    adapterApi.bindingSchema.mockRejectedValueOnce(new Error('denied'))
+    const other = await mountForm({ dpDataType: 'BOOLEAN' })
+    await selectInstance(other, 'sonos-1')
+    await submit(other)
+    expect(createBinding).not.toHaveBeenCalled()
+    other.unmount()
+  })
+
+  it('rejects a change filter that could drop a repeat', async () => {
+    const w = await mountForm({ dpDataType: 'INTEGER', initial: {
+      id: 'legacy', adapter_type: 'SONOS', adapter_instance_id: 'sonos-2',
+      direction: 'DEST', enabled: true, send_on_change: true, config: { metric: 'clip_play' },
+    } })
+    await submit(w)
+    expect(updateBinding).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('offers the six player metrics and forces SOURCE after selecting a writable adapter', async () => {
     const w = await mountForm({ dpDataType: 'STRING' })
     await selectInstance(w, 'mqtt-1')

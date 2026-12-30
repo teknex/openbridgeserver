@@ -109,6 +109,22 @@ async function mountAdapters({ instances = [], types = [], username = 'admin' } 
 // ─── Initial render ───────────────────────────────────────────────────────────
 
 describe('AdaptersView — initial render', () => {
+  it('refreshes the instance list after Sonos recovery', async () => {
+    adapterApiMock.bindingSchema = vi.fn().mockResolvedValue({ data: { metrics: {} } })
+    adapterApiMock.instanceBindings = vi.fn().mockResolvedValue({ data: [] })
+    const { wrapper } = await mountAdapters({
+      instances: [makeInstance({ adapter_type: 'SONOS', name: 'Studio' })],
+    })
+    await wrapper.get('[data-testid="btn-expand-1"]').trigger('click')
+    await flushPromises()
+    const panel = wrapper.getComponent({ name: 'SonosDetails' })
+    const count = adapterApiMock.listInstances.mock.calls.length
+    panel.vm.$emit('refresh')
+    await flushPromises()
+    expect(adapterApiMock.listInstances).toHaveBeenCalledTimes(count + 1)
+    wrapper.unmount()
+  })
+
   it('shows empty-state when there are no instances', async () => {
     const { wrapper } = await mountAdapters({ instances: [] })
     // German translation for adapters.noInstances
