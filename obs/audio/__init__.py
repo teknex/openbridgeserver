@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
-from obs.adapters.webhook.ingress import address_allowed, parse_networks
+from obs.adapters.webhook.ingress import IpNetwork, address_allowed, parse_networks
+from obs.audio.delivery import delivery_status
 from obs.audio.mp3 import duration_seconds
-from obs.config import get_settings
 from obs.db.database import Database, get_db
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -54,6 +54,7 @@ class _Grant:
     target: str
     deadline: float
     data: bytes = field(repr=False)
+    networks: list[IpNetwork] = field(repr=False)
 
 
 _grants: dict[str, _Grant] = {}
@@ -80,13 +81,12 @@ async def resolve(media_id: str, target: str) -> Playback:
         raise ResolutionError("invalid_id")
     if not isinstance(target, str) or not target.strip():
         raise ResolutionError("missing_target")
-    config = get_settings().audio
-    if not config.base_url or not config.allowed_networks:
-        raise ResolutionError("delivery_disabled")
-
-    # The same lifecycle lock protects deletion, reset and full restore.
+    # The same lifecycle lock protects delivery changes, deletion, reset and full restore.
     db = get_db()
     async with db.transaction():
+        config = await delivery_status(db)
+        if not config.enabled:
+            raise ResolutionError("delivery_disabled")
         row = await db.fetchone("SELECT duration, audio FROM audio_clips WHERE media_id=?", (media_id,))
         if row is None:
             raise ResolutionError("not_found")
@@ -96,16 +96,13 @@ async def resolve(media_id: str, target: str) -> Playback:
         if len(_grants) >= MAX_LINKS or sum(map(len, retained.values())) > MAX_BYTES:
             raise ResolutionError("capacity")
         token = secrets.token_urlsafe(32)
-        _grants[token] = _Grant(media_id, target, monotonic() + LIFETIME, data)
-        return Playback(
-            f"{str(config.base_url).rstrip('/')}{PLAYER_PATH}?token={token}", row["duration"], datetime.now(UTC) + timedelta(seconds=LIFETIME)
-        )
+        _grants[token] = _Grant(media_id, target, monotonic() + LIFETIME, data, parse_networks(config.allowed_networks))
+        return Playback(f"{config.base_url}{PLAYER_PATH}?token={token}", row["duration"], datetime.now(UTC) + timedelta(seconds=LIFETIME))
 
 
 def retrieve(token: str, address: str | None) -> bytes | None:
     _expire()
     grant = _grants.get(token)
-    networks = get_settings().audio.allowed_networks
-    if grant and networks and address_allowed(address, parse_networks(networks)):
+    if grant and address_allowed(address, grant.networks):
         return grant.data
     return None

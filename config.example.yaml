@@ -12,7 +12,8 @@ mqtt:
 database:
   path: /data/obs.db
 
-# Optional player delivery. Both fields are required to enable it.
+# Settings → Audio takes precedence, including a saved off switch.
+# Without an Admin override, both startup fields are required to enable delivery.
 # Use the OBS address reachable by players and restrict access to their LAN.
 # Browser preview and catalogue administration work with delivery disabled.
 # audio:

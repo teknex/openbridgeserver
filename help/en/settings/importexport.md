@@ -26,6 +26,8 @@ are left untouched (not a full restore, see below for that).
 
 - All current data points, bindings, adapters, and logic graphs are replaced.
 - History data is replaced with the content of the uploaded file.
+- The saved [player delivery settings](./audio#settings-audio-delivery) are replaced. Check
+  the address and allowed networks after restoring as this can enable delivery again.
 - Adapters and the logic engine are automatically restarted afterward.
 - Any data not included in the backup is lost.
 
@@ -46,7 +48,9 @@ retain are configurable; "Back up now" triggers an immediate backup outside the 
 
 **Restore** — selects a saved autobackup and restores it, with the same upsert semantics as
 the regular JSON restore above: existing entries are updated, missing ones created, entries
-deleted since the backup remain untouched. JSON and automatic restores leave local [recordings](./audio) untouched. A factory reset deletes them. Only a full database backup contains recordings and their IDs.
+deleted since the backup remain untouched. JSON and automatic restores leave local
+[recordings](./audio) and player delivery settings untouched. A factory reset deletes them.
+Only a full database backup contains recordings, their IDs and Admin delivery settings.
 
 ## Import KNX project {#settings-importexport-knx}
 

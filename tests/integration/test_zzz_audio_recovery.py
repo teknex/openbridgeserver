@@ -9,6 +9,7 @@ import pytest
 from obs import audio, config
 from obs.admin_cli import create_backup
 from obs.api.v1 import autobackup, icons
+from obs.audio.delivery import DELIVERY_KEY
 from obs.logic.manager import get_logic_manager
 
 pytestmark = pytest.mark.integration
@@ -35,6 +36,11 @@ async def test_audio_recovery(client, auth_headers, tmp_path, monkeypatch):
     # the shared DB. Begin the destructive recovery checks with a clean slate.
     await request("DELETE", "config/reset")
     original = (await request("GET", "config/export/db")).content
+    startup = (await request("GET", "audio/delivery")).json()
+    assert startup["source"] == "startup"
+    delivery = {"enabled": True, "base_url": "http://players:8090", "allowed_networks": ["127.0.0.0/24"]}
+    saved = (await request("PUT", "audio/delivery", json=delivery)).json()
+    assert saved["source"] == "admin"
     old = tmp_path / "old.sqlite"
     old.write_bytes(original)
     with closing(sqlite3.connect(old)) as conn:
@@ -53,10 +59,11 @@ async def test_audio_recovery(client, auth_headers, tmp_path, monkeypatch):
     exported = await request("GET", "config/export")
     name = (await request("POST", "config/autobackup/run")).json()["name"]
     for content in (exported.text, (tmp_path / f"{name}.json").read_text()):
-        assert media_id not in content and token not in content
+        assert media_id not in content and token not in content and DELIVERY_KEY not in content
     archive = await request("GET", "message-archives/export/db")
     await request("POST", "message-archives/import/db", files={"file": ("archive.sqlite", archive.content)})
     assert await items() == before
+    assert (await request("GET", "audio/delivery")).json() == saved
     gui = (await request("GET", "config/export/db")).content
     cli = create_backup(Path(settings.database.path), str(tmp_path / "cli.sqlite")).read_bytes()
     for snapshot in (gui, cli):
@@ -66,19 +73,25 @@ async def test_audio_recovery(client, auth_headers, tmp_path, monkeypatch):
                 link = await audio.resolve(media_id, "first")
                 await request("DELETE", "config/reset")
                 assert (await client.get(link.url)).status_code == 404
-            await request("POST", "config/import", json=exported.json())
+            imported = exported.json()
+            imported["app_settings"].append({"key": DELIVERY_KEY, "value": "invalid"})
+            await request("POST", "config/import", json=imported)
             await request("POST", "config/autobackup/restore/" + name)
             assert await items() == ([] if empty else before)
+            assert (await request("GET", "audio/delivery")).json() == (startup if empty else saved)
         with pytest.raises(audio.ResolutionError, match="not_found"):
             await audio.resolve(media_id, "missing")
         await request("POST", "config/import/db", files={"file": ("obs.sqlite", snapshot)})
         assert await items() == before
         assert not audio._grants
+        assert (await request("GET", "audio/delivery")).json() == saved
         for key, data in recordings.items():
             link = await audio.resolve(key, "restored")
+            assert link.url.startswith(delivery["base_url"] + audio.PLAYER_PATH)
             assert (await client.get(link.url)).content == data
     await request("POST", "config/import/db", files={"file": ("old.sqlite", old.read_bytes())})
     assert not await items()
+    assert (await request("GET", "audio/delivery")).json() == startup
     assert (await client.get(link.url)).status_code == 404
     with pytest.raises(audio.ResolutionError, match="not_found"):
         await audio.resolve(media_id, "missing")

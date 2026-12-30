@@ -24,6 +24,6 @@ tabbed page. Which tabs are visible depends on the signed-in user's permissions 
 | [Hierarchy](./hierarchy) | Tree structures (e.g. building, floor, room) for grouping data points and Logic graphs |
 | [Data Management](./importexport) | Import and export of configuration, database, and KNX project |
 | [Icons](./icons) | Browse, import, and clean up the icon library |
-| [Audio](./audio) | Manage, preview and back up recordings for announcements |
+| [Audio](./audio) | Manage, preview and back up announcements and configure player delivery |
 | [History DB](./history) | Database and filters of long-term history recording |
 | [Danger Zone](./dangerzone) | Irreversible deletions of data points, bindings, and logic |

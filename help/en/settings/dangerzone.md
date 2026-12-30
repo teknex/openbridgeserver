@@ -23,4 +23,7 @@ runs:
   adapters, KNX group addresses, logic graphs, audio recordings, icons, and the FontAwesome API key. **User
   accounts are the sole exception and are kept.**
 
-Factory reset clears recordings and player links. Save the [full database](./importexport#settings-importexport-db) first. JSON and automatic backups omit recordings.
+Factory reset clears recordings, player links and Admin delivery settings. Check
+[player delivery](./audio#settings-audio-delivery) afterward as the startup settings may enable it.
+Save the [full database](./importexport#settings-importexport-db) first. JSON and automatic
+backups omit recordings and delivery settings.

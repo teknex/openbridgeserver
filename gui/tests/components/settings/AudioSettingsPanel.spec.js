@@ -21,7 +21,7 @@ beforeEach(() => {
 })
 
 async function panel() {
-  wrapper = mount(AudioSettingsPanel, { global: { stubs: { ConfirmDialog: true, HelpButton: true } } })
+  wrapper = mount(AudioSettingsPanel, { global: { stubs: { AudioDeliverySettings: true, ConfirmDialog: true, HelpButton: true } } })
   await flushPromises()
 }
 

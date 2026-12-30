@@ -23,4 +23,8 @@ Bestätigung, bevor sie ausgeführt werden:
   Adapter, KNX-Gruppenadressen, Logikblätter, Audioaufnahmen, Icons und den FontAwesome-API-Key.
   **Benutzerkonten bleiben dabei als einzige Ausnahme erhalten.**
 
-Ein Werksreset löscht Aufnahmen und Wiedergabelinks. Sichere zuvor die [gesamte Datenbank](./importexport#settings-importexport-db). JSON und Autobackups enthalten keine Aufnahmen.
+Ein Werksreset löscht Aufnahmen, Wiedergabelinks und die im Admin-GUI gespeicherten
+Einstellungen für den Geräteabruf. Prüfe danach [Wiedergabegeräte](./audio#settings-audio-delivery),
+da die Startkonfiguration den Abruf aktivieren kann. Sichere zuvor die
+[gesamte Datenbank](./importexport#settings-importexport-db). JSON und Autobackups enthalten
+weder Aufnahmen noch die Einstellungen für den Geräteabruf.

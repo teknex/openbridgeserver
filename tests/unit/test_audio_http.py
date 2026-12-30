@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request, Response
 from obs import audio, config
 from obs.adapters.webhook.access_log import install_webhook_access_log_filter
 from obs.api import setup
+from obs.api.auth import create_access_token
 from obs.db import database
 from obs.main import create_app
 
@@ -71,7 +72,10 @@ async def test_four_players(tmp_path, monkeypatch, caplog):
             return Response(response.content, response.status_code, headers=response.headers)
 
         base = await stack.enter_async_context(listener(proxy, subnet + ".1"))
-        settings.audio = config.AudioSettings(base_url=base, allowed_networks=[subnet + ".0/28"])
+        await db.execute_and_commit("INSERT INTO users(id,username,password_hash,created_at,is_admin) VALUES ('a','admin','x','now',1)")
+        headers = {"Authorization": f"Bearer {create_access_token('admin')}"}
+        delivery = {"enabled": True, "base_url": base, "allowed_networks": [subnet + ".0/28"]}
+        assert (await upstream.put("/api/v1/audio/delivery", json=delivery, headers=headers)).status_code == 200
         players = []
         for suffix in (2, 2, 3, 4, 5, 99):
             transport = httpx.AsyncHTTPTransport(local_address=f"{subnet}.{suffix}")
@@ -104,10 +108,18 @@ async def test_four_players(tmp_path, monkeypatch, caplog):
                 await playback_for(sheet, "hall")
             assert prefix + b"".join([part async for part in chunks]) == data
         assert (await players[1].get(links[1].url)).content == data
-        audio.clear_links()
+        assert (await upstream.put("/api/v1/audio/delivery", json=delivery | {"enabled": False}, headers=headers)).status_code == 200
         assert (await players[0].get(link.url)).status_code == 404
+        with pytest.raises(audio.ResolutionError, match="delivery_disabled"):
+            await playback_for(replacement, "hall")
+        assert (await upstream.put("/api/v1/audio/delivery", json=delivery | {"base_url": backend}, headers=headers)).status_code == 200
+        assert (await players[1].head(links[1].url)).status_code == 404
+        direct = await playback_for(replacement, "hall")
+        assert direct.url.startswith(backend + audio.PLAYER_PATH)
+        assert (await players[0].get(direct.url)).content == data[:3840]
+        assert (await players[5].get(direct.url)).status_code == 404
         records = caplog.text.splitlines()
         for status in ("200", "404"):
             assert any(status in line and "token=[redacted]" in line for line in records)
-        for item in links:
+        for item in [*links, direct]:
             assert item.url.split("=")[1] not in caplog.text

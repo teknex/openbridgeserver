@@ -25,6 +25,6 @@ Administratoren.
 | [Hierarchie](./hierarchy) | Baumstrukturen (z. B. Gebäude, Etage, Raum) zur Gruppierung von Objekten und Logiken |
 | [Datenmanagement](./importexport) | Import und Export von Konfiguration, Datenbank und KNX-Projekt |
 | [Icons](./icons) | Icon-Bibliothek durchsuchen, importieren und aufräumen |
-| [Audio](./audio) | Aufnahmen für Durchsagen verwalten, anhören und sichern |
+| [Audio](./audio) | Aufnahmen für Durchsagen verwalten, anhören, sichern und für Geräte freigeben |
 | [Historie DB](./history) | Datenbank und Filter der Langzeit-Historisierung |
 | [Gefahrenzone](./dangerzone) | Unwiderrufliche Löschaktionen für Objekte, Verknüpfungen und Logik |

@@ -52,7 +52,10 @@ beforeEach(() => {
     configApi: { export: vi.fn().mockResolvedValue({ data: {} }), exportDb: vi.fn().mockResolvedValue({ data: new Blob(['db']) }) },
     autobackupApi: { getConfig: vi.fn().mockResolvedValue({ data: {} }), list: vi.fn().mockResolvedValue({ data: [] }) },
     knxprojApi: { listGA: vi.fn().mockResolvedValue({ data: { total: 0, items: [] } }) },
-    audioApi: { list: vi.fn().mockResolvedValue({ data: { items: [], used_bytes: 0, max_bytes: 20971520 } }) },
+    audioApi: {
+      list: vi.fn().mockResolvedValue({ data: { items: [], used_bytes: 0, max_bytes: 20971520 } }),
+      delivery: vi.fn().mockResolvedValue({ data: { enabled: false, base_url: null, allowed_networks: [], source: 'default', startup_enabled: false } }),
+    },
     iconsApi: { list: vi.fn().mockResolvedValue({ data: { icons: [] } }), getSettings: vi.fn().mockResolvedValue({ data: {} }) },
     navLinksApi: { list: vi.fn().mockResolvedValue({ data: [] }) },
     supportApi: {
@@ -394,6 +397,7 @@ describe('Audio tab access and backup navigation', () => {
     window.history.pushState(null, '', '/settings?tab=audio')
     const wrapper = await mountSettingsView()
     expect(helpButton(wrapper, 'settings-audio').exists()).toBe(true)
+    expect(helpButton(wrapper, 'settings-audio-delivery').exists()).toBe(true)
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
     await wrapper.get('[data-testid="audio-tab"] a').trigger('click')
     await flushPromises()

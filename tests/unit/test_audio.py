@@ -10,11 +10,15 @@ from obs import audio, config
 from obs.api import setup
 from obs.api.audit import AuditLogWriter
 from obs.api.auth import create_access_token, hash_api_key
+from obs.audio.delivery import DELIVERY_KEY
 from obs.audio.mp3 import MAX_FILE_BYTES, duration_seconds
 from obs.db import database
 from obs.main import create_app
 
 API = "/api/v1/audio"
+DELIVERY = API + "/delivery"
+LAN = {"enabled": True, "base_url": "http://players:8090", "allowed_networks": ["127.0.0.1/32"]}
+OFF = {"enabled": False, "base_url": None, "allowed_networks": []}
 # Layer III, 48 kHz mono silence, 24 ms per frame. No external encoder required.
 FRAME = b"\xff\xfb\x94\xc0" + bytes(380)
 SMALL = b"\xff\xfb\x54\xc0" + bytes(188)
@@ -113,6 +117,164 @@ def bearer(user):
 
 async def upload(api, name="Bell", data=CLIP):
     return await api.post(API, data={"name": name}, files={"file": ("untrusted.mp3", data)})
+
+
+async def test_delivery_admin_and_startup_precedence(api, tmp_path, monkeypatch):
+    for headers, status in (({}, 401), (bearer("other"), 403), ({"X-API-Key": "key"}, 403)):
+        api.headers = headers
+        assert (await api.get(DELIVERY)).status_code == status
+        assert (await api.put(DELIVERY, json=LAN)).status_code == status
+        assert (await api.delete(DELIVERY)).status_code == status
+    api.headers = bearer("admin")
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("OBS_CONFIG", str(path))
+    path.write_text("audio:\n  base_url: http://file:8090\n  allowed_networks: ['127.0.0.1']\n")
+    monkeypatch.setenv("OBS_AUDIO__BASE_URL", "https://env:8443/")
+    config.get_settings().audio = config.Settings().audio
+    startup = LAN | {"base_url": "https://env:8443", "source": "startup", "startup_enabled": True}
+    assert (await api.get(DELIVERY)).json() == startup
+    media_id = (await upload(api)).json()["media_id"]
+    old = await audio.resolve(media_id, "player")
+    assert old.url.startswith(startup["base_url"] + audio.PLAYER_PATH)
+    assert (await api.put(DELIVERY, json=OFF)).json() == OFF | {"source": "admin", "startup_enabled": True}
+    assert (await api.get(old.url)).status_code == 404
+    with pytest.raises(audio.ResolutionError, match="delivery_disabled"):
+        await audio.resolve(media_id, "player")
+    assert (await api.get(f"{API}/{media_id}/preview")).content == CLIP
+    assert (await api.delete(DELIVERY)).json() == startup
+    assert (await api.get(old.url)).status_code == 404
+    fresh = await audio.resolve(media_id, "player")
+    assert (await api.delete(DELIVERY)).json() == startup
+    assert (await api.get(fresh.url)).content == CLIP
+    db = database.get_db()
+    rows = await db.fetchall("SELECT action, outcome FROM audit_log_entries WHERE action LIKE 'audio.delivery.%'")
+    assert {(row["action"], row["outcome"]) for row in rows} == {
+        ("audio.delivery." + action, outcome) for action in ("updated", "reset") for outcome in ("denied", "success")
+    }
+
+
+async def test_live_delivery_and_restart(api):
+    config.get_settings().audio = config.AudioSettings()
+    default = OFF | {"source": "default", "startup_enabled": False}
+    assert (await api.get(DELIVERY)).json() == default
+    media_id = (await upload(api)).json()["media_id"]
+    saved = LAN | {"source": "admin", "startup_enabled": False}
+    assert (
+        await api.put(DELIVERY, json=LAN | {"base_url": "http://players:8090/", "allowed_networks": ["127.0.0.1", "127.0.0.1/32"]})
+    ).json() == saved
+    first = await audio.resolve(media_id, "player")
+    assert first.url.startswith("http://players:8090/api/audio/clip.mp3?")
+    assert (await api.put(DELIVERY, json=LAN)).json() == saved
+    assert (await api.get(first.url)).content == CLIP
+    denied = LAN | {"allowed_networks": ["127.0.1.0/24", "fd00::/64"]}
+    assert (await api.put(DELIVERY, json=denied)).status_code == 200
+    assert (await api.head(first.url)).status_code == 404
+    second = await audio.resolve(media_id, "player")
+    assert (await api.get(second.url)).status_code == 404
+    await api.put(DELIVERY, json=LAN)
+    assert (await api.get(first.url)).status_code == 404
+    assert (await api.head(second.url)).status_code == 404
+    third = await audio.resolve(media_id, "player")
+    updated = LAN | {"base_url": "https://[fd00::1]:8443"}
+    assert (await api.put(DELIVERY, json=updated)).status_code == 200
+    assert (await api.get(third.url)).status_code == 404
+    db = database.get_db()
+    await db.disconnect()
+    await db.connect()
+    assert (await api.get(DELIVERY)).json() == saved | updated
+    link = await audio.resolve(media_id, "player")
+    assert link.url.startswith(updated["base_url"] + audio.PLAYER_PATH)
+    assert (await api.get(link.url)).content == CLIP
+    assert (await api.delete(DELIVERY)).json() == default
+    assert (await api.get(link.url)).status_code == 404
+
+
+async def test_invalid_delivery_and_failed_save_keep_settings_and_links(api, monkeypatch):
+    assert (await api.put(DELIVERY, json=LAN)).status_code == 200
+    before = (await api.get(DELIVERY)).json()
+    media_id = (await upload(api)).json()["media_id"]
+    link = await audio.resolve(media_id, "player")
+    for bad in ({"enabled": "false"}, {"enabled": 1}, {"typo": True}, {"allowed_networks": "127.0.0.1"}):
+        assert (await api.put(DELIVERY, json=LAN | bad)).status_code == 422
+    for bad, code in [
+        ({"base_url": None}, "missingUrl"),
+        ({"allowed_networks": []}, "missingNetworks"),
+        *[
+            ({"base_url": value}, "invalidUrl")
+            for value in (
+                "http:obs",
+                "https:///obs",
+                "http://user:pass@obs",
+                "http://obs?foo",
+                "https://obs#foo",
+                "http://obs:/",
+                "http://obs:0",
+                "http://obs:65536",
+                "http://obs:abc",
+                "http://obs bad",
+                "http://obs/\n",
+                "http://obs\\wrong",
+                "http://0.0.0.0",
+                "http://192.168.1",
+                "http://192.168.010.1",
+                "http://-bad.example",
+                "http://" + "host." * 52 + "example",
+                "https://[::]",
+                "https://*.example.org",
+                "ftp://obs",
+            )
+        ],
+        *[({"allowed_networks": [value]}, "invalidNetworks") for value in ("invalid", "", "0.0.0.0/0", "::/0", "127.0.0.1/24", "fd00::1/64")],
+        ({"allowed_networks": ["127.0.0.1"] * 65}, "invalidNetworks"),
+    ]:
+        result = await api.put(DELIVERY, json=LAN | bad)
+        assert result.status_code == 400, bad
+        assert result.json()["detail"] == code
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditLogWriter, "write_contract", AsyncMock(side_effect=RuntimeError))
+        assert (await api.put(DELIVERY, json=OFF)).status_code == 500
+        assert (await api.delete(DELIVERY)).status_code == 500
+    assert (await api.get(DELIVERY)).json() == before
+    assert (await api.get(link.url)).content == CLIP
+
+
+async def test_damaged_override_fails_closed_until_fixed(api):
+    db = database.get_db()
+    media_id = (await upload(api)).json()["media_id"]
+    for value in ("not json", '{"enabled":true,"base_url":"http://obs","allowed_networks":["0.0.0.0/0"]}'):
+        await db.execute_and_commit("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?,?)", (DELIVERY_KEY, value))
+        assert (await api.get(DELIVERY)).json() == OFF | {"source": "invalid", "startup_enabled": True}
+        with pytest.raises(audio.ResolutionError, match="delivery_disabled"):
+            await audio.resolve(media_id, "player")
+    assert (await api.put(DELIVERY, json=LAN)).json()["source"] == "admin"
+    assert (await api.get((await audio.resolve(media_id, "player")).url)).content == CLIP
+
+
+async def test_settings_commit_serializes_with_resolution(api, monkeypatch):
+    media_id = (await upload(api)).json()["media_id"]
+    first = await audio.resolve(media_id, "player")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = AuditLogWriter.write_contract
+
+    async def paused(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(AuditLogWriter, "write_contract", paused)
+    saving = asyncio.create_task(api.put(DELIVERY, json=LAN))
+    await asyncio.wait_for(entered.wait(), 3)
+    resolving = asyncio.create_task(audio.resolve(media_id, "player"))
+    await asyncio.sleep(0)
+    assert not resolving.done()
+    assert (await api.get(first.url)).content == CLIP
+    release.set()
+    assert (await saving).status_code == 200
+    second = await resolving
+    assert (await api.get(first.url)).status_code == 404
+    assert second.url.startswith(LAN["base_url"] + audio.PLAYER_PATH)
+    assert (await api.get(second.url)).content == CLIP
 
 
 @pytest.mark.parametrize("header", [info(21), info(21).replace(b"Xing", b"Info"), gapless_info(21)], ids=["xing", "info", "gapless"])

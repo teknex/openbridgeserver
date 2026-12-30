@@ -697,6 +697,8 @@ ROUTE_SECURITY_CONTRACTS: Final[dict[RouteSignature, RouteSecurityContract]] = {
     ),
     # Icons and hierarchy.
     ("POST", "/api/v1/audio"): _admin("audio_clip", "audio.uploaded", root=True),
+    ("PUT", "/api/v1/audio/delivery"): _admin("audio_delivery", "audio.delivery.updated", root=True),
+    ("DELETE", "/api/v1/audio/delivery"): _admin("audio_delivery", "audio.delivery.reset", root=True),
     ("DELETE", "/api/v1/audio/{media_id}"): _admin("audio_clip", "audio.deleted"),
     ("POST", "/api/v1/icons/import"): _admin(
         "icon_set",

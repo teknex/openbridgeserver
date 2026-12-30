@@ -28,6 +28,9 @@ aktuellen Daten vollständig** (kein Upsert wie oben):
 
 - Alle aktuellen Objekte, Verknüpfungen, Adapter und Logikblätter werden ersetzt.
 - Die Historiendaten werden durch den Inhalt der hochgeladenen Datei ersetzt.
+- Die gespeicherten Einstellungen für [Wiedergabegeräte](./audio#settings-audio-delivery)
+  werden ersetzt. Prüfe danach die Adresse und die erlaubten Netze, da der Geräteabruf
+  dadurch wieder aktiv sein kann.
 - Adapter und Logik-Engine werden danach automatisch neu gestartet.
 - Daten, die nicht in der Sicherung enthalten sind, gehen verloren.
 
@@ -50,7 +53,10 @@ Zeitplans aus.
 **Wiederherstellen** — wählt eine gespeicherte Autobackup-Sicherung aus und spielt sie ein,
 mit derselben Upsert-Semantik wie bei der regulären JSON-Wiederherstellung: bestehende
 Einträge werden aktualisiert, fehlende neu angelegt, seit der Sicherung gelöschte Einträge
-bleiben erhalten. JSON und Autobackups lassen lokale [Audioaufnahmen](./audio) unverändert. Ein Werksreset löscht sie. Nur eine vollständige Datenbanksicherung enthält die Aufnahmen und ihre IDs.
+bleiben erhalten. JSON und Autobackups lassen lokale [Audioaufnahmen](./audio) und
+Einstellungen für den Geräteabruf unverändert. Ein Werksreset löscht sie. Nur eine vollständige
+Datenbanksicherung enthält die Aufnahmen, ihre IDs und die im Admin-GUI gespeicherten
+Einstellungen für den Geräteabruf.
 
 ## KNX-Projekt importieren {#settings-importexport-knx}
 

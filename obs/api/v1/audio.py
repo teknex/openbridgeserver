@@ -5,12 +5,54 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, 
 from obs import audio
 from obs.api.audit import contract_audit, set_contract_audit_resource_id
 from obs.api.auth import get_admin_user
+from obs.audio.delivery import DELIVERY_KEY, DeliverySettings, DeliveryStatus, delivery_status
 from obs.audio.mp3 import MAX_FILE_BYTES
 from obs.db.database import Database, get_db
 
 router = APIRouter(tags=["Audio"])
 player_router = APIRouter()
 _NO_STORE = {"Cache-Control": "no-store"}
+
+
+@router.get("/delivery")
+async def get_delivery(_admin: str = Depends(get_admin_user), db: Database = Depends(get_db)) -> DeliveryStatus:
+    return await delivery_status(db)
+
+
+async def _revoke_after_commit(request: Request):
+    # This dependency wraps the audit transaction. Its successful exit runs
+    # after commit, before sending the response, and never on rollback.
+    yield
+    if request.state.delivery_changed:
+        audio.clear_links()
+
+
+@router.put(
+    "/delivery",
+    dependencies=[Depends(_revoke_after_commit, scope="function"), Depends(contract_audit("PUT", "/api/v1/audio/delivery"), scope="function")],
+)
+async def save_delivery(
+    body: DeliverySettings, request: Request, _admin: str = Depends(get_admin_user), db: Database = Depends(get_db)
+) -> DeliveryStatus:
+    try:
+        settings = body.validated()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    previous = await delivery_status(db)
+    await db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)", (DELIVERY_KEY, settings.model_dump_json()))
+    updated = await delivery_status(db)
+    request.state.delivery_changed = updated != previous
+    return updated
+
+
+@router.delete(
+    "/delivery",
+    dependencies=[Depends(_revoke_after_commit, scope="function"), Depends(contract_audit("DELETE", "/api/v1/audio/delivery"), scope="function")],
+)
+async def reset_delivery(request: Request, _admin: str = Depends(get_admin_user), db: Database = Depends(get_db)) -> DeliveryStatus:
+    cursor = await db.execute("DELETE FROM app_settings WHERE key=?", (DELIVERY_KEY,))
+    request.state.delivery_changed = bool(cursor.rowcount)
+    return await delivery_status(db)
 
 
 @router.get("")

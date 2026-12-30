@@ -40,6 +40,7 @@ PUBLIC_ROUTE_ALLOWLIST: Final[frozenset[RouteSignature]] = frozenset(
 
 ROUTE_CLASSIFICATIONS: Final[dict[RouteSignature, RouteCategory]] = {
     ("DELETE", "/api/v1/adapters/instances/{instance_id}"): "config_mutation",
+    ("DELETE", "/api/v1/audio/delivery"): "config_mutation",
     ("DELETE", "/api/v1/audio/{media_id}"): "config_mutation",
     ("DELETE", "/api/v1/auth/apikeys/{key_id}"): "config_mutation",
     ("DELETE", "/api/v1/auth/users/{username}"): "config_mutation",
@@ -92,6 +93,7 @@ ROUTE_CLASSIFICATIONS: Final[dict[RouteSignature, RouteCategory]] = {
     ("GET", "/api/v1/adapters/{adapter_type}/config"): "read_live",
     ("GET", "/api/v1/adapters/{adapter_type}/schema"): "read_live",
     ("GET", "/api/v1/audio"): "read_live",
+    ("GET", "/api/v1/audio/delivery"): "read_live",
     ("GET", "/api/v1/audio/{media_id}/preview"): "read_live",
     ("GET", "/api/v1/auth/apikeys"): "read_live",
     ("GET", "/api/v1/auth/apikeys/{key_id}/capabilities"): "read_live",
@@ -286,6 +288,7 @@ ROUTE_CLASSIFICATIONS: Final[dict[RouteSignature, RouteCategory]] = {
     ("POST", "/api/v1/visu/nodes/import"): "config_mutation",
     ("POST", "/api/v1/visu/nodes/{node_id}/auth"): "config_mutation",
     ("POST", "/api/v1/visu/nodes/{node_id}/copy"): "config_mutation",
+    ("PUT", "/api/v1/audio/delivery"): "config_mutation",
     ("PUT", "/api/v1/auth/apikeys/{key_id}/capabilities"): "config_mutation",
     ("PUT", "/api/v1/config/autobackup/config"): "config_mutation",
     ("PUT", "/api/v1/authz/principals/{principal_type}/{principal_id:path}/grants"): "config_mutation",

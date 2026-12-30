@@ -46,6 +46,7 @@ from obs.api.v1.bindings import (
 from obs.api.v1.knxproj import GroupAddressMergeConflict, _merge_conflicts, _save_group_address_style, _stored_group_address_style
 from obs.api.v1.services.hierarchy_lifecycle import collect_hierarchy_tree_node_ids, delete_hierarchy_grants
 from obs.audio import clear_links
+from obs.audio.delivery import DELIVERY_KEY
 from obs.core.formula import validate_formula
 from obs.core.registry import get_registry
 from obs.core.system_datapoints import SYSTEM_DATAPOINT_IDS, is_system_datapoint
@@ -555,7 +556,8 @@ async def export_config(
     # und außer Update-Kanal und -Status (#1370) und Telemetrie (#1235), die zur jeweiligen Installation gehören)
     setting_rows = await db.fetchall(
         f"SELECT key, value FROM app_settings WHERE key != 'icons.fontawesome_api_key' AND key NOT LIKE '{_UPDATE_SETTING_PREFIX}%' "
-        f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%' ORDER BY key"
+        f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%' AND key != ? ORDER BY key",
+        (DELIVERY_KEY,),
     )
     app_settings = [ExportedAppSetting(key=r["key"], value=r["value"]) for r in setting_rows]
 
@@ -1470,7 +1472,7 @@ async def import_config(
     imported_datetime_settings: dict[str, str] = {}
     deferred_alarms = None
     for s in body.app_settings:
-        if s.key.startswith((_UPDATE_SETTING_PREFIX, _TELEMETRY_SETTING_PREFIX)):
+        if s.key == DELIVERY_KEY or s.key.startswith((_UPDATE_SETTING_PREFIX, _TELEMETRY_SETTING_PREFIX)):
             # Installation-specific: the update channel follows the installed
             # version, its status is a cache (#1370), and nobody on this
             # installation gave a consent found in a backup (#1235).
@@ -1834,7 +1836,8 @@ async def factory_reset(
     try:
         await db.execute_and_commit(
             f"DELETE FROM app_settings WHERE key NOT LIKE 'autobackup.%' AND key NOT LIKE '{_UPDATE_SETTING_PREFIX}%' "
-            f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%'"
+            f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%' AND key != ?",
+            (DELIVERY_KEY,),
         )
         await db.execute_and_commit("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('timezone', 'Europe/Zurich')")
         await db.execute_and_commit("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('date_format', 'dd.MM.yyyy')")
@@ -1862,6 +1865,7 @@ async def factory_reset(
     try:
         async with db.transaction():
             await db.execute("DELETE FROM audio_clips")
+            await db.execute("DELETE FROM app_settings WHERE key=?", (DELIVERY_KEY,))
             clear_links()
     except Exception as exc:
         logger.exception("Audio reset failed")

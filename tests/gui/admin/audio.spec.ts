@@ -57,6 +57,12 @@ test('admin approves, previews, copies and removes an announcement', async ({ pa
     await expect(help).toHaveAttribute('src', /\/en\/settings\/audio.*#settings-audio/)
     await expect(help.contentFrame().locator('#settings-audio')).toBeVisible()
     await page.getByTestId('help-drawer-close').click()
+    const delivery = panel.getByTestId('audio-delivery')
+    await delivery.locator('summary').click()
+    await expect(delivery).toContainText('Player delivery')
+    await delivery.getByTestId('help-button-settings-audio-delivery').click()
+    await expect(help.contentFrame().locator('#settings-audio-delivery')).toBeVisible()
+    await page.getByTestId('help-drawer-close').click()
     await row.getByText('Delete').click()
     await expect(page.getByText(/Logic sheets that reference/)).toContainText(name)
     await page.getByTestId('btn-confirm').click()
@@ -64,5 +70,49 @@ test('admin approves, previews, copies and removes an announcement', async ({ pa
   } finally {
     await page.getByRole('button', { name: 'General', exact: true }).click()
     await changeLanguage('de')
+  }
+})
+
+test('admin explicitly enables, disables and resets player delivery', async ({ page }) => {
+  const path = '/api/v1/audio/delivery'
+  const initial = page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'GET')
+  await page.goto('/settings?tab=audio')
+  const response = await initial
+  expect(response.ok()).toBe(true)
+  test.skip((await response.json()).source !== 'default', 'Preserve configured player delivery')
+  const delivery = page.getByTestId('audio-delivery')
+  const status = delivery.getByTestId('delivery-status')
+  const enabled = delivery.getByTestId('delivery-enabled')
+  const save = delivery.getByTestId('delivery-save')
+  const networks = delivery.getByTestId('delivery-networks')
+  const headers = { Authorization: 'Bearer ' + await page.evaluate(() => localStorage.access_token) }
+  await expect(status).toHaveText('Deaktiviert')
+  await delivery.locator('summary').click()
+  await delivery.getByTestId('help-button-settings-audio-delivery').click()
+  const help = page.getByTestId('help-drawer-iframe')
+  await expect(help.contentFrame().locator('#settings-audio-delivery')).toBeVisible()
+  await page.getByTestId('help-drawer-close').click()
+  await enabled.check()
+  await delivery.getByTestId('delivery-url').fill('http://127.0.0.1:8080')
+  await networks.fill('invalid')
+  await save.click()
+  await expect(delivery.getByRole('alert')).toContainText('CIDR')
+  await expect(status).toHaveText('Deaktiviert')
+  await networks.fill('127.0.0.2')
+  try {
+    await save.click()
+    await expect(status).toHaveText('Aktiviert')
+    await page.reload()
+    await expect(status).toHaveText('Aktiviert')
+    await delivery.locator('summary').click()
+    await expect(networks).toHaveValue('127.0.0.2/32')
+    await enabled.uncheck()
+    await save.click()
+    await expect(status).toHaveText('Deaktiviert')
+    await delivery.getByTestId('delivery-restore').click()
+    await page.getByTestId('btn-confirm').click()
+    await expect(delivery.getByTestId('delivery-restore')).toHaveCount(0)
+  } finally {
+    await page.request.delete(path, { headers })
   }
 })

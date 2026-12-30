@@ -19,6 +19,7 @@
         <button class="btn-primary" :disabled="busy || !name.trim()">{{ t('settings.audio.upload') }}</button>
       </div>
     </form>
+    <AudioDeliverySettings />
     <p class="rounded-lg p-3 bg-amber-500/10 text-amber-800 dark:text-amber-300">
       {{ t('settings.audio.backup') }}
       <a href="?tab=importexport#database-backup" class="underline" @click.prevent="$emit('backup')">
@@ -61,6 +62,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '@/api/client'
+import AudioDeliverySettings from './AudioDeliverySettings.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import HelpButton from '@/components/ui/HelpButton.vue'
 import { copyText } from '@/utils/clipboard'

@@ -392,6 +392,9 @@ export const autobackupApi = {
 }
 
 export const audioApi = {
+  delivery: () => api.get('/audio/delivery'),
+  saveDelivery: settings => api.put('/audio/delivery', settings),
+  restoreDelivery: () => api.delete('/audio/delivery'),
   list: () => api.get('/audio'),
   upload(name, file) {
     const form = new FormData()

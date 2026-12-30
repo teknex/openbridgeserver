@@ -23,19 +23,49 @@ ungültig. Auch bei gleichem Namen erhält jede neue Aufnahme eine neue ID.
 
 ## Sicherung und Wiederherstellung
 
-Nur vollständige SQLite-Sicherungen enthalten Aufnahmen und IDs. Das Einspielen ersetzt
-den Katalog. Eine Sicherung aus der Zeit vor dem Katalog ergibt eine leere Liste.
+Nur eine vollständige SQLite-Sicherung enthält Aufnahmen, IDs und die im Admin-GUI
+gespeicherten Einstellungen für den Geräteabruf. Das Einspielen ersetzt den Katalog und
+diese Einstellungen. Ältere Sicherungen ohne Katalog ergeben eine leere Liste.
+Fehlen die Einstellungen in der Sicherung, gilt wieder die Startkonfiguration.
+**Prüfe den Geräteabruf nach der Wiederherstellung**, da er dadurch wieder aktiv sein kann.
 JSON-Import, Autobackup, **Jetzt sichern** und die Wiederherstellung des Meldungsarchivs
-lassen lokale Aufnahmen unverändert. Ein Werksreset löscht sie. Stelle fehlende IDs aus
-einer vollständigen Sicherung mit diesen Aufnahmen wieder her oder lade die Dateien erneut
-hoch und aktualisiere alle betroffenen Logikblätter. Neustart, Werksreset und Wiederherstellung
-der Datenbank machen Wiedergabelinks ungültig. Die Wiederherstellung startet keine Wiedergabe.
+lassen den lokalen Katalog und die Einstellungen für den Geräteabruf unverändert.
 
-## Netzwerk für Wiedergabegeräte
+Ein Werksreset löscht die Aufnahmen und stellt die Startkonfiguration wieder her. Stelle
+fehlende IDs aus einer vollständigen Sicherung mit diesen Aufnahmen wieder her oder lade die
+Dateien erneut hoch und aktualisiere alle betroffenen Logikblätter. Neustart, Werksreset
+und Wiederherstellung der Datenbank machen Wiedergabelinks ungültig. Die Wiederherstellung
+startet keine Wiedergabe.
 
-Hochladen und Anhören im Browser funktionieren ohne Netzwerkfreigabe. Für die Auslieferung
-konfigurierst du beide Optionen in `config.yaml` und startest OBS neu. Verwende eine für
-die Geräte erreichbare Adresse, zum Beispiel
+## Wiedergabegeräte {#settings-audio-delivery}
+
+Öffne **Einstellungen → Audio → Wiedergabegeräte**. Die Statusanzeige zeigt die gespeicherte
+Einstellung. Hochladen und Anhören im Browser funktionieren auch bei deaktiviertem Abruf.
+Im direkten LAN genügt die Einrichtung hier. Du brauchst dafür weder einen Proxy noch
+Dateiänderungen oder einen OBS-Neustart.
+
+1. Aktiviere **Abruf durch Wiedergabegeräte erlauben**. Gib die für die Geräte erreichbare
+   OBS-Adresse ein, z. B. `http://192.168.10.5:8080`. Ergänze bei Bedarf Port und Pfadpräfix.
+   Lass Zugangsdaten, URL-Parameter und Fragmente weg.
+2. Gib pro Zeile eine Geräte-IP oder ein vertrauenswürdiges Netz ein, höchstens 64 Einträge.
+   Verwende für ein Netz die Netzadresse mit CIDR-Präfix, z. B. `192.168.10.0/24`. Eine
+   einzelne IP beschränkt den Zugriff auf diese Adresse. Gib nie das gesamte Internet frei.
+3. Prüfe beide Felder vor dem **Speichern**. Bei privaten IPv4-Adressen kannst du die
+   Browseradresse und ein Beispielnetz mit /24 einfügen. Prüfe das tatsächliche Gerätenetz
+   und die Erreichbarkeit vom Gerät aus. Der Browserzugriff bestätigt beides nicht.
+
+Änderungen gelten sofort und machen bestehende Links ungültig. Um den Abruf zu stoppen,
+schalte ihn aus und klicke auf **Speichern**. Damit löschst du die im Admin-GUI hinterlegte
+Adresse und die Netze. Der Abruf bleibt auch nach einem Neustart deaktiviert.
+
+### Startkonfiguration
+
+Was du im Admin-GUI speicherst, hat Vorrang, auch **Deaktiviert**. Mit
+**Startkonfiguration verwenden** entfernst du diese Vorgabe nach Bestätigung.
+Umgebungsvariablen (`OBS_AUDIO__BASE_URL` und `OBS_AUDIO__ALLOWED_NETWORKS`) haben Vorrang
+vor `config.yaml`. Der Abruf bleibt standardmässig aus, bis beide Werte vorliegen.
+Nur Änderungen an diesen externen Werten erfordern einen OBS-Neustart. Das folgende
+Beispiel nutzt den unten gezeigten Proxy.
 
 ```yaml
 audio:
@@ -44,6 +74,8 @@ audio:
     - 192.168.10.0/24
 ```
 
+### Zugriff mit einem Wiedergabelink
+
 Verwende ein vertrauenswürdiges, isoliertes LAN. Wer im erlaubten Netz den Link kennt,
 kann die Aufnahme ab Ausgabe zwei Minuten lang abrufen, auch nach dem Löschen.
 Abrufe verlängern die Frist nicht. DHCP und gemeinsame IP-Adressen funktionieren.
@@ -51,7 +83,11 @@ Der Link prüft die Geräteidentität nicht. Ein OBS-Prozess hält bis zu 256 Li
 20 MiB unterschiedlicher verlinkter Aufnahmen. Warte bei voller Belegung auf den Ablauf.
 Ausgabe und Abruf müssen im selben OBS-Prozess erfolgen.
 
-Wenn OBS auf Loopback lauscht, kann ein eigener nginx-Port nur die Audioroute freigeben.
+### Wann ein Proxy nötig ist
+
+Lauscht OBS nur auf Loopback, benötigen Geräte einen erreichbaren Zugang. Die Einstellungen
+im Admin-GUI ändern weder Proxy- noch Firewallregeln. Ein eigener nginx-Port kann zum
+Beispiel nur die Audioroute freigeben.
 Passe die Adressen an. Setze für OBS `FORWARDED_ALLOW_IPS=127.0.0.1`, vertraue ausschliesslich
 dem Proxy und nimm dessen Adresse nicht ins Gerätenetz auf. Überschreibe eingehende
 Weiterleitungsheader und halte URL-Parameter aus Zugriffs- und Diagnoseprotokollen heraus.
