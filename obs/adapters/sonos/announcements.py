@@ -235,6 +235,12 @@ class Announcements:
             if finished:
                 self.complete(finished)
                 self.latest[finished.key] = result
+        # Disarm can publish uncertainty while a numbered play update (or
+        # its redelivery) waits for SQLite. Controls have their own receipts.
+        if result["op"] == "play" and result["number"] is not None:
+            key = result["episode"], result["order"]
+            if self.latest[key] is not result:
+                return
         await self.adapter.notify_audio(result)
         await self.adapter.ready()
 

@@ -184,3 +184,90 @@ async def test_repeat_must_start_before_idle_expiry(rig, monkeypatch, limit, act
         assert r.adapter.audio is not session and (expiry.cancelled() or action == "slow")
         await r.send({"v": 1, "session": session.session, "episode": "A", "op": "close"})
         assert r.saved[-1]["reason"] == "session"
+
+
+@pytest.mark.parametrize(
+    "phase, hold, dismissed",
+    [("active", 0.25, True), ("active", 3.3, True), ("accepted", 3.3, True), ("cancel_accepted", 3.3, False)],
+)
+async def test_disarm_supersedes_progress_waiting_for_storage(rig, monkeypatch, phase, hold, dismissed):
+    r = rig
+    session = r.adapter.audio
+    play = r.request()
+    waiting = asyncio.Event()
+    redelivered = asyncio.Event()
+    locked = asyncio.Event()
+    outcome = announcements.storage.outcome
+    diagnostics = []
+
+    async def pause_before_write(owner, result):
+        if result["phase"] == phase:
+            if waiting.is_set():
+                redelivered.set()
+            waiting.set()
+            await locked.wait()
+        await outcome(owner, result)
+
+    async def observe(event):
+        if event.binding_id == r.bindings["audio_status"].id:
+            diagnostics.append(r.adapter.diagnostics()["last_result"])
+
+    monkeypatch.setattr(announcements.storage, "outcome", pause_before_write)
+    r.bus.subscribe(DataValueEvent, observe)
+    if not dismissed:
+        r.device.after_cancel = (snapshot(("foreign", "DISMISSED")),)
+    await r.send(play)
+    if phase == "cancel_accepted":
+        await until(lambda: r.saved[-1]["phase"] == "active")
+        close = asyncio.create_task(r.cancel())
+    await asyncio.wait_for(waiting.wait(), 2)
+    assert session.latest["A", 1]["phase"] == phase
+
+    async with r.db.transaction():
+        locked.set()  # Make this particular progress update wait on the real SQLite writer.
+        await asyncio.sleep(0)
+        if hold > 3:
+            duplicate = asyncio.create_task(r.send(play))
+            await asyncio.wait_for(redelivered.wait(), 1)
+        if phase != "cancel_accepted":
+            close = asyncio.create_task(r.cancel())
+        await asyncio.sleep(hold)
+        assert r.player.calls.count("cancelAudioClip") == 1
+        assert not any(event["phase"] == phase for event in r.saved)
+        if hold > 3:
+            assert r.adapter.pending
+            assert session.latest["A", 1]["reason"] == "storage"
+            assert session.latest["A", 1] in r.saved
+            assert r.adapter.diagnostics()["last_result"] == session.latest["A", 1]
+            other = asyncio.create_task(r.send(r.request(episode="B")))
+            await asyncio.sleep(0)
+
+    await close
+    if hold > 3:
+        await asyncio.gather(duplicate, other)
+        assert any(event.get("episode") == "B" and event["reason"] == "recovery" for event in r.saved)
+    await until(lambda: not session.tasks)
+    assert any(event["op"] == "close" and event["episode"] == "A" for event in r.saved)
+    expected = ["received"] if phase == "accepted" else ["received", "accepted"]
+    if phase == "cancel_accepted":
+        expected.append("active")
+    expected.extend(["unknown"] if hold > 3 else ["active", "cancel_accepted"])
+    expected.append("dismissed" if dismissed else "unknown")
+    for source in (r.saved, diagnostics):
+        events = [e for e in source if e["episode"] == "A" and e["op"] == "play"]
+        assert [e["phase"] for e in events] == expected
+        assert events[-1] == session.latest["A", 1]
+    logger.info("Delayed %s, %.2fs, play sequence %s", phase, hold, expected)
+    assert r.adapter.pending == (not dismissed)
+    if not dismissed:
+        assert session.latest["A", 1]["reason"] == "status_unknown"
+        await r.adapter.disconnect()
+        await r.adapter.connect()
+        assert r.adapter.blocked
+        await r.send(play)
+        assert r.saved[-1]["reason"] == "session"
+    else:
+        await r.send(play)
+        assert r.saved[-1]["phase"] == "dismissed"
+    assert r.player.calls.count("loadAudioClip") == 1
+    assert [options for command, options in r.player.clips if command["command"] == "cancelAudioClip"] == [{"id": "owned"}]
