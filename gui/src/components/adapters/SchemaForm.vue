@@ -7,13 +7,13 @@
         <div class="flex items-center gap-2">
           <input
             type="checkbox"
-            :id="`sf-${key}`"
+            :id="fieldId(key)"
             :checked="local[key]"
             class="w-4 h-4 rounded"
             :data-testid="`config-field-${key}`"
             @change="setBool(key, $event.target.checked)"
           />
-          <label :for="`sf-${key}`" class="text-sm text-slate-600 dark:text-slate-300">
+          <label :for="fieldId(key)" class="text-sm text-slate-600 dark:text-slate-300">
             {{ fieldLabel(key, prop) }}
           </label>
         </div>
@@ -22,7 +22,7 @@
 
       <!-- All other types: label on top -->
       <div v-else-if="!exclude.includes(key)" class="form-group">
-        <label class="label" :for="`sf-${key}`">
+        <label class="label" :for="fieldId(key)">
           {{ fieldLabel(key, prop) }}
           <span v-if="isRequired(key)" class="text-red-400 ml-0.5">*</span>
         </label>
@@ -30,7 +30,7 @@
         <!-- Enum → select -->
         <select
           v-if="prop.enum"
-          :id="`sf-${key}`"
+          :id="fieldId(key)"
           v-model="local[key]"
           class="input"
           :data-testid="`config-field-${key}`"
@@ -42,7 +42,7 @@
 
         <!-- Integer -->
         <input
-          :id="`sf-${key}`"
+          :id="fieldId(key)"
           v-else-if="resolvedType(prop) === 'integer'"
           type="number"
           step="1"
@@ -55,7 +55,7 @@
 
         <!-- Float/Number -->
         <input
-          :id="`sf-${key}`"
+          :id="fieldId(key)"
           v-else-if="resolvedType(prop) === 'number'"
           type="number"
           step="any"
@@ -68,7 +68,7 @@
 
         <!-- Password string -->
         <input
-          :id="`sf-${key}`"
+          :id="fieldId(key)"
           v-else-if="prop.format === 'password'"
           type="password"
           :value="local[key] ?? ''"
@@ -81,7 +81,7 @@
         <!-- String (including optional string | null) -->
         <input
           v-else
-          :id="`sf-${key}`"
+          :id="fieldId(key)"
           type="text"
           :value="local[key] ?? ''"
           class="input"
@@ -99,7 +99,7 @@
 
 <script setup>
 import HelpButton from '@/components/ui/HelpButton.vue'
-import { reactive, watch } from 'vue'
+import { reactive, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const { t, te } = useI18n()
@@ -110,6 +110,8 @@ const props = defineProps({
   adapterType: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue'])
+const formId = useId()
+const fieldId = key => `sf-${formId}-${key}`
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
