@@ -12,6 +12,13 @@ mqtt:
 database:
   path: /data/obs.db
 
+# Optional player delivery. Both fields are required to enable it.
+# Use the OBS address reachable by players and restrict access to their LAN.
+# Browser preview and catalogue administration work with delivery disabled.
+# audio:
+#   base_url: http://192.168.10.5:8090
+#   allowed_networks: ["192.168.10.0/24"]
+
 message_archive:
   # Separate SQLite database for all message archives.
   # Default when omitted: <database directory>/archives/messages.sqlite3

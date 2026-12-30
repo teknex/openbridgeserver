@@ -72,6 +72,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     disk_guard.check()
 
     # 1. Database
+    from obs.audio import clear_links
+
+    clear_links()
     db = await init_db(settings.database.path)
     from obs.message_archive import init_message_archive_store
 
@@ -400,6 +403,9 @@ def create_app() -> FastAPI:
         expose_headers=["ETag"],
     )
 
+    from obs.api.v1.audio import player_router
+
+    app.include_router(player_router)
     app.include_router(router, prefix="/api/v1")
 
     @app.middleware("http")

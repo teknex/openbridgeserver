@@ -20,8 +20,7 @@ Bestätigung, bevor sie ausgeführt werden:
 - **KNX-Gruppenadressen löschen** — löscht alle importierten KNX-Gruppenadressen (nur aktiv,
   wenn welche vorhanden sind).
 - **Zurücksetzen auf Werkseinstellungen** — löscht alles auf einmal: Objekte, Verknüpfungen,
-  Adapter, KNX-Gruppenadressen, Logikblätter, Icons und den FontAwesome-API-Key.
+  Adapter, KNX-Gruppenadressen, Logikblätter, Audioaufnahmen, Icons und den FontAwesome-API-Key.
   **Benutzerkonten bleiben dabei als einzige Ausnahme erhalten.**
 
-Für einen vollständigen Restore nach einem Factory-Reset aus einer Sicherung siehe
-Datenmanagement → Autobackup wiederherstellen.
+Ein Werksreset löscht Aufnahmen und Wiedergabelinks. Sichere zuvor die [gesamte Datenbank](./importexport#settings-importexport-db). JSON und Autobackups enthalten keine Aufnahmen.

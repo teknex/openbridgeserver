@@ -3329,7 +3329,8 @@
       "visuDevices": "Visu devices",
       "visuAlarms": "Visu alarms",
       "updates": "Updates",
-      "telemetry": "Usage statistics"
+      "telemetry": "Usage statistics",
+      "audio": "Audio"
     },
     "general": {
       "title": "General settings",
@@ -3679,15 +3680,15 @@
     },
     "importexport": {
       "exportTitle": "Create Backup (download)",
-      "exportDesc": "Save all objects, bindings, adapter instances, KNX group addresses, logic sheets, Visu, NavLinks, AppSettings, Hierarchy, Icons and the FontAwesome API Key as a JSON file.",
+      "exportDesc": "Save all objects, bindings, adapter instances, KNX group addresses, logic sheets, Visu, NavLinks, AppSettings, Hierarchy, Icons and the FontAwesome API Key as a JSON file. Audio recordings are excluded.",
       "exportButton": "Download JSON",
       "importTitle": "Restore Backup (upload)",
-      "importDesc": "Apply a JSON backup file. Existing entries are updated, missing ones created. Visu, NavLinks, Icons and all other configuration data are also restored.",
+      "importDesc": "Apply a JSON backup file. Existing entries are updated, missing ones created. Visu, NavLinks, Icons and all other configuration data are also restored. Local audio recordings stay unchanged.",
       "dbExportTitle": "Create Database Backup (download)",
-      "dbExportDesc": "Save the complete SQLite database (incl. history data and all configurations) as a file.",
+      "dbExportDesc": "Save the full SQLite database including audio recordings, history and configuration.",
       "dbExportButton": "Download SQLite",
       "dbImportTitle": "Restore Database (upload)",
-      "dbImportDesc": "Upload and apply a SQLite database file.",
+      "dbImportDesc": "Upload and apply a SQLite database file. This also replaces all audio recordings.",
       "dbImportWarning": "⚠ Warning — this action overwrites all current data!",
       "dbImportWarning1": "All current objects, bindings, adapters, Visu, logic sheets will be replaced",
       "dbImportWarning2": "History data will be replaced by the content of the uploaded file",
@@ -3702,7 +3703,7 @@
       "messageArchiveDbImportWarning1": "All current message archives and messages will be replaced",
       "messageArchiveDbImportWarning2": "The OBS configuration database remains unchanged",
       "autobackupTitle": "Autobackup",
-      "autobackupDesc": "Daily automatic JSON backup of all configuration data (adapters, objects, logic module, Visu, icons, etc.). Backups are stored locally in the data directory.",
+      "autobackupDesc": "Daily automatic JSON backup of all configuration data (adapters, objects, logic module, Visu, icons, etc.). Backups are stored locally in the data directory. Audio recordings are excluded.",
       "autobackupEnable": "Enable Autobackup",
       "autobackupTime": "Time of daily backup",
       "autobackupUhr": "O'clock",
@@ -3718,7 +3719,7 @@
       "autobackupRestoreWarning": "⚠ Restore Notes",
       "autobackupRestoreWarning1": "Existing entries are updated, missing ones created",
       "autobackupRestoreWarning2": "Entries deleted since the backup will be preserved",
-      "autobackupRestoreWarning3": "For a complete restore: first factory reset, then restore",
+      "autobackupRestoreWarning3": "Factory reset deletes recordings. Only a full database backup can restore them.",
       "autobackupSelect": "Select Backup",
       "autobackupRestore": "Restore",
       "autobackupRestoreOk": "Restore OK: {objects} objects, {bindings} bindings, {visu} Visu nodes",
@@ -3920,9 +3921,9 @@
       },
       "factory": {
         "label": "Reset to Factory Settings",
-        "desc": "Deletes everything — objects, bindings, adapters, KNX GAs, logic sheets, icons and the FontAwesome API Key. User accounts are preserved.",
+        "desc": "Deletes everything — objects, bindings, adapters, KNX GAs, logic sheets, audio recordings, icons and the FontAwesome API Key. JSON backups omit recordings. User accounts are preserved.",
         "confirmTitle": "Reset to Factory Settings",
-        "confirmMessage": "All objects, bindings, adapter instances, KNX group addresses, logic sheets, icons and the FontAwesome API Key will be permanently deleted. User accounts are preserved. Continue?",
+        "confirmMessage": "All objects, bindings, adapter instances, KNX group addresses, logic sheets, audio recordings, icons and the FontAwesome API Key will be permanently deleted. JSON backups omit recordings. User accounts are preserved. Continue?",
         "confirmLabel": "Delete all",
         "result": "Reset: {dp} objects, {bindings} bindings, {adapters} adapters, {knxga} KNX GAs, {logic} logic sheets deleted.",
         "resultIcons": ", {n} icons"
@@ -4006,6 +4007,37 @@
       "saved": "Alarms saved.",
       "saveError": "Saving failed.",
       "loadError": "Alarms could not be loaded."
+    },
+    "audio": {
+      "title": "Add a recording",
+      "approval": "Uploading approves this recording for announcements. Preview plays only in this browser.",
+      "limits": "MP3 up to 30 seconds and 2 MiB per file. The catalogue holds 20 MiB in total.",
+      "name": "Name",
+      "file": "MP3 file",
+      "upload": "Upload",
+      "backup": "Automatic backups omit recordings. Save the full database after changes.",
+      "backupLink": "Go to database backup",
+      "recordings": "Recordings",
+      "usage": "{used} of {max} MiB used",
+      "empty": "No recordings yet.",
+      "info": "{seconds} s · {size} KiB",
+      "copy": "Copy ID",
+      "copied": "ID copied",
+      "preview": "Preview",
+      "remove": "Delete recording",
+      "warning": "Delete “{name}” ({id})? Logic sheets that reference this ID will stop finding the recording. Issued links remain valid until expiry.",
+      "errors": {
+        "failed": "Action failed. Please try again.",
+        "clipboard": "Select and copy the ID manually.",
+        "invalidName": "Enter a name with 1 to 120 visible characters.",
+        "invalidMp3": "Choose a complete, valid MP3 file.",
+        "tooLarge": "The MP3 file exceeds 2 MiB.",
+        "tooLong": "The recording exceeds 30 seconds.",
+        "duplicate": "This name is already in use.",
+        "quota": "There is too little space for this recording.",
+        "missing": "This recording is no longer available.",
+        "oneFile": "Select exactly one MP3 file."
+      }
     }
   },
   "knxDevices": {

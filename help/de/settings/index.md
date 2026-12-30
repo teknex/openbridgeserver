@@ -6,7 +6,7 @@ title: Einstellungen
 
 Die Einstellungen bündeln alle Konfigurations- und Verwaltungsbereiche des Admin-GUI in
 einer Seite mit Reitern. Welche Reiter sichtbar sind, hängt von den Rechten des angemeldeten
-Benutzers ab — **Benutzer**, **Sicherheit**, **Support**, **Visu-Geräte**, **Visu-Alarme** und **Datenmanagement** sehen nur
+Benutzers ab — **Benutzer**, **Sicherheit**, **Support**, **Visu-Geräte**, **Visu-Alarme**, **Audio** und **Datenmanagement** sehen nur
 Administratoren.
 
 | Reiter | Inhalt |
@@ -25,5 +25,6 @@ Administratoren.
 | [Hierarchie](./hierarchy) | Baumstrukturen (z. B. Gebäude, Etage, Raum) zur Gruppierung von Objekten und Logiken |
 | [Datenmanagement](./importexport) | Import und Export von Konfiguration, Datenbank und KNX-Projekt |
 | [Icons](./icons) | Icon-Bibliothek durchsuchen, importieren und aufräumen |
+| [Audio](./audio) | Aufnahmen für Durchsagen verwalten, anhören und sichern |
 | [Historie DB](./history) | Datenbank und Filter der Langzeit-Historisierung |
 | [Gefahrenzone](./dangerzone) | Unwiderrufliche Löschaktionen für Objekte, Verknüpfungen und Logik |

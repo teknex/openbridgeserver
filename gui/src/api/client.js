@@ -391,6 +391,18 @@ export const autobackupApi = {
   delete:       (name)       => api.delete(`/config/autobackup/${name}`),
 }
 
+export const audioApi = {
+  list: () => api.get('/audio'),
+  upload(name, file) {
+    const form = new FormData()
+    form.append('name', name)
+    form.append('file', file)
+    return api.post('/audio', form)
+  },
+  preview: id => api.get(`/audio/${id}/preview`, { responseType: 'blob' }),
+  remove: id => api.delete(`/audio/${id}`),
+}
+
 // ── Icons Library ─────────────────────────────────────────────────────────
 export const iconsApi = {
   list:           ()                       => api.get('/icons/'),

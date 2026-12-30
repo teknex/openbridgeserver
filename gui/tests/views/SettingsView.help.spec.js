@@ -52,6 +52,7 @@ beforeEach(() => {
     configApi: { export: vi.fn().mockResolvedValue({ data: {} }), exportDb: vi.fn().mockResolvedValue({ data: new Blob(['db']) }) },
     autobackupApi: { getConfig: vi.fn().mockResolvedValue({ data: {} }), list: vi.fn().mockResolvedValue({ data: [] }) },
     knxprojApi: { listGA: vi.fn().mockResolvedValue({ data: { total: 0, items: [] } }) },
+    audioApi: { list: vi.fn().mockResolvedValue({ data: { items: [], used_bytes: 0, max_bytes: 20971520 } }) },
     iconsApi: { list: vi.fn().mockResolvedValue({ data: { icons: [] } }), getSettings: vi.fn().mockResolvedValue({ data: {} }) },
     navLinksApi: { list: vi.fn().mockResolvedValue({ data: [] }) },
     supportApi: {
@@ -76,11 +77,11 @@ afterEach(() => {
   vi.doUnmock('@/api/client')
 })
 
-async function mountSettingsView() {
+async function mountSettingsView(admin = true) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const { useAuthStore } = await import('@/stores/auth')
-  useAuthStore().user = { id: 'u1', username: 'admin', is_admin: true }
+  useAuthStore().user = { id: 'u1', username: 'admin', is_admin: admin }
 
   const mod = await import('@/views/SettingsView.vue')
   const wrapper = mount(mod.default, {
@@ -372,5 +373,33 @@ describe('SettingsView — update notice opens the Updates tab while mounted (#1
 
     wrapper.unmount()
     window.history.replaceState(null, '', '/')
+  })
+})
+
+describe('Audio tab access and backup navigation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('hides the tab and ignores a direct link for a regular user', async () => {
+    window.history.pushState(null, '', '/settings?tab=audio')
+    const wrapper = await mountSettingsView(false)
+    expect(wrapper.findAll('button').some(b => b.text() === 'Audio')).toBe(false)
+    expect(wrapper.find('[data-testid="audio-tab"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens the SQLite card from Audio without starting a download', async () => {
+    window.history.pushState(null, '', '/settings?tab=audio')
+    const wrapper = await mountSettingsView()
+    expect(helpButton(wrapper, 'settings-audio').exists()).toBe(true)
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    await wrapper.get('[data-testid="audio-tab"] a').trigger('click')
+    await flushPromises()
+    expect(scroll.mock.contexts.at(-1)).toBe(wrapper.get('#database-backup').element)
+    const { configApi } = await import('@/api/client')
+    expect(configApi.exportDb).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

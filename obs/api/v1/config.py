@@ -45,6 +45,7 @@ from obs.api.v1.bindings import (
 )
 from obs.api.v1.knxproj import GroupAddressMergeConflict, _merge_conflicts, _save_group_address_style, _stored_group_address_style
 from obs.api.v1.services.hierarchy_lifecycle import collect_hierarchy_tree_node_ids, delete_hierarchy_grants
+from obs.audio import clear_links
 from obs.core.formula import validate_formula
 from obs.core.registry import get_registry
 from obs.core.system_datapoints import SYSTEM_DATAPOINT_IDS, is_system_datapoint
@@ -794,6 +795,7 @@ async def import_db(
             try:
                 with closing(sqlite3.connect(tmp.name)) as src_conn, closing(sqlite3.connect(dst_path)) as dst_conn:
                     restore_copy(src_conn, dst_conn)
+                    clear_links()
                     db_replaced = True
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=f"Datenbankwiederherstellung fehlgeschlagen: {exc}") from exc
@@ -1856,6 +1858,14 @@ async def factory_reset(
     except Exception as exc:
         logger.exception("App settings reset failed")
         result.errors.append(f"App settings reset failed: {exc}")
+
+    try:
+        async with db.transaction():
+            await db.execute("DELETE FROM audio_clips")
+            clear_links()
+    except Exception as exc:
+        logger.exception("Audio reset failed")
+        result.errors.append(f"Audio reset failed: {exc}")
 
     # Icons (SVG-Dateien) löschen
     try:

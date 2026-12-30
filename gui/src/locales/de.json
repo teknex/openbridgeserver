@@ -3329,7 +3329,8 @@
       "visuDevices": "Visu-Geräte",
       "visuAlarms": "Visu-Alarme",
       "updates": "Updates",
-      "telemetry": "Nutzungsstatistik"
+      "telemetry": "Nutzungsstatistik",
+      "audio": "Audio"
     },
     "general": {
       "title": "Allgemeine Einstellungen",
@@ -3679,15 +3680,15 @@
     },
     "importexport": {
       "exportTitle": "Sicherung erstellen (download)",
-      "exportDesc": "Alle Objekte, Verknüpfungen, Adapter-Instanzen, KNX-Gruppenadressen, Logikblätter, Visu, NavLinks, AppSettings, Hierarchy, Icons und den FontAwesome API Key als JSON-Datei sichern.",
+      "exportDesc": "Alle Objekte, Verknüpfungen, Adapter-Instanzen, KNX-Gruppenadressen, Logikblätter, Visu, NavLinks, AppSettings, Hierarchy, Icons und den FontAwesome API Key als JSON-Datei sichern. Audioaufnahmen sind nicht enthalten.",
       "exportButton": "JSON herunterladen",
       "importTitle": "Sicherung wiederherstellen (upload)",
-      "importDesc": "JSON-Sicherungsdatei einspielen. Bestehende Einträge werden aktualisiert, fehlende neu angelegt. Visu, NavLinks, Icons und alle weiteren Konfigurationsdaten werden ebenfalls wiederhergestellt.",
+      "importDesc": "JSON-Sicherungsdatei einspielen. Bestehende Einträge werden aktualisiert, fehlende neu angelegt. Visu, NavLinks, Icons und alle weiteren Konfigurationsdaten werden ebenfalls wiederhergestellt. Lokale Audioaufnahmen bleiben unverändert.",
       "dbExportTitle": "Datenbanksicherung erstellen (download)",
-      "dbExportDesc": "Vollständige SQLite-Datenbank (inkl. Historiendaten und aller Konfigurationen) als Datei sichern.",
+      "dbExportDesc": "Sichere die gesamte SQLite-Datenbank mit Audioaufnahmen, Historiendaten und Konfiguration.",
       "dbExportButton": "SQLite herunterladen",
       "dbImportTitle": "Datenbank wiederherstellen (upload)",
-      "dbImportDesc": "SQLite-Datenbankdatei hochladen und einspielen.",
+      "dbImportDesc": "SQLite-Datenbankdatei hochladen und einspielen. Die Sicherung ersetzt auch alle Audioaufnahmen.",
       "dbImportWarning": "⚠ Achtung — diese Aktion überschreibt alle aktuellen Daten!",
       "dbImportWarning1": "Alle aktuellen Objekte, Verknüpfungen, Adapter, Visu, Logikblätter werden ersetzt",
       "dbImportWarning2": "Die Historiendaten werden durch den Inhalt der hochgeladenen Datei ersetzt",
@@ -3702,7 +3703,7 @@
       "messageArchiveDbImportWarning1": "Alle aktuellen Meldungsarchive und Meldungen werden ersetzt",
       "messageArchiveDbImportWarning2": "Die OBS-Konfigurationsdatenbank bleibt unverändert",
       "autobackupTitle": "Autobackup",
-      "autobackupDesc": "Täglich automatische JSON-Sicherung aller Konfigurationsdaten (Adapter, Objekte, Logikmodul, Visu, Icons usw.). Die Sicherungen werden lokal im Datenverzeichnis gespeichert.",
+      "autobackupDesc": "Täglich automatische JSON-Sicherung aller Konfigurationsdaten (Adapter, Objekte, Logikmodul, Visu, Icons usw.). Die Sicherungen werden lokal im Datenverzeichnis gespeichert. Audioaufnahmen sind ausgeschlossen.",
       "autobackupEnable": "Autobackup aktivieren",
       "autobackupTime": "Uhrzeit der täglichen Sicherung",
       "autobackupUhr": "Uhr",
@@ -3718,7 +3719,7 @@
       "autobackupRestoreWarning": "⚠ Hinweis zur Wiederherstellung",
       "autobackupRestoreWarning1": "Bestehende Einträge werden aktualisiert, fehlende neu angelegt",
       "autobackupRestoreWarning2": "Einträge, die seit der Sicherung gelöscht wurden, bleiben erhalten",
-      "autobackupRestoreWarning3": "Für einen vollständigen Restore: zuerst Factory-Reset, dann wiederherstellen",
+      "autobackupRestoreWarning3": "Ein Werksreset löscht Aufnahmen. Nur eine vollständige Datenbanksicherung kann sie wiederherstellen.",
       "autobackupSelect": "Sicherung auswählen",
       "autobackupRestore": "Wiederherstellen",
       "autobackupRestoreOk": "Wiederherstellung OK: {objects} Objekte, {bindings} Verknüpfungen, {visu} Visu-Knoten",
@@ -3920,9 +3921,9 @@
       },
       "factory": {
         "label": "Zurücksetzen auf Werkseinstellungen",
-        "desc": "Löscht alles — Objekte, Verknüpfungen, Adapter, KNX-GAs, Logikblätter, Icons und den FontAwesome API Key. Benutzerkonten bleiben erhalten.",
+        "desc": "Löscht alles — Objekte, Verknüpfungen, Adapter, KNX-GAs, Logikblätter, Audioaufnahmen, Icons und den FontAwesome API Key. JSON-Sicherungen enthalten keine Aufnahmen. Benutzerkonten bleiben erhalten.",
         "confirmTitle": "Zurücksetzen auf Werkseinstellungen",
-        "confirmMessage": "Alle Objekte, Verknüpfungen, Adapter-Instanzen, KNX-Gruppenadressen, Logikblätter, Icons und der FontAwesome API Key werden unwiderruflich gelöscht. Benutzerkonten bleiben erhalten. Fortfahren?",
+        "confirmMessage": "Alle Objekte, Verknüpfungen, Adapter-Instanzen, KNX-Gruppenadressen, Logikblätter, Audioaufnahmen, Icons und der FontAwesome API Key werden unwiderruflich gelöscht. JSON-Sicherungen enthalten keine Aufnahmen. Benutzerkonten bleiben erhalten. Fortfahren?",
         "confirmLabel": "Alles löschen",
         "result": "Zurückgesetzt: {dp} Objekte, {bindings} Verknüpfungen, {adapters} Adapter, {knxga} KNX-GAs, {logic} Logikblätter gelöscht.",
         "resultIcons": ", {n} Icons"
@@ -4006,6 +4007,37 @@
       "saved": "Alarme gespeichert.",
       "saveError": "Speichern fehlgeschlagen.",
       "loadError": "Alarme konnten nicht geladen werden."
+    },
+    "audio": {
+      "title": "Aufnahme hinzufügen",
+      "approval": "Mit dem Hochladen gibst du die Aufnahme für Durchsagen frei. Die Vorschau spielt nur in diesem Browser.",
+      "limits": "MP3 bis 30 Sekunden und 2 MiB pro Datei. Insgesamt stehen 20 MiB zur Verfügung.",
+      "name": "Name",
+      "file": "MP3-Datei",
+      "upload": "Hochladen",
+      "backup": "Automatische Sicherungen enthalten keine Aufnahmen. Sichere nach Änderungen die gesamte Datenbank.",
+      "backupLink": "Zur Datenbanksicherung",
+      "recordings": "Aufnahmen",
+      "usage": "{used} von {max} MiB belegt",
+      "empty": "Noch keine Aufnahmen.",
+      "info": "{seconds} s · {size} KiB",
+      "copy": "ID kopieren",
+      "copied": "ID kopiert",
+      "preview": "Anhören",
+      "remove": "Aufnahme löschen",
+      "warning": "„{name}“ ({id}) löschen? Verweise in Logikblättern funktionieren danach nicht mehr. Ausgegebene Links bleiben bis zum Ablauf gültig.",
+      "errors": {
+        "failed": "Aktion fehlgeschlagen. Bitte erneut versuchen.",
+        "clipboard": "Bitte markiere und kopiere die ID manuell.",
+        "invalidName": "Gib einen Namen mit 1 bis 120 sichtbaren Zeichen ein.",
+        "invalidMp3": "Wähle eine vollständige, gültige MP3-Datei.",
+        "tooLarge": "Die MP3-Datei ist grösser als 2 MiB.",
+        "tooLong": "Die Aufnahme ist länger als 30 Sekunden.",
+        "duplicate": "Dieser Name ist bereits vergeben.",
+        "quota": "Nicht genug Platz für diese Aufnahme.",
+        "missing": "Diese Aufnahme ist nicht mehr vorhanden.",
+        "oneFile": "Wähle genau eine MP3-Datei aus."
+      }
     }
   },
   "knxDevices": {

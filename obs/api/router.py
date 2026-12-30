@@ -10,6 +10,7 @@ from fastapi import APIRouter
 from obs.api.auth import router as auth_router
 from obs.api.setup import router as setup_router
 from obs.api.v1.adapters import router as adapters_router
+from obs.api.v1.audio import router as audio_router
 from obs.api.v1.authz import router as authz_router
 from obs.api.v1.autobackup import router as autobackup_router
 from obs.api.v1.bindings import router as bindings_router
@@ -40,6 +41,7 @@ from obs.api.v1.websocket import router as ws_router
 router = APIRouter()
 
 router.include_router(auth_router)
+router.include_router(audio_router, prefix="/audio")
 router.include_router(authz_router, prefix="/authz")
 router.include_router(dp_router, prefix="/datapoints")
 router.include_router(bindings_router, prefix="/datapoints")

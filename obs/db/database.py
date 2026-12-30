@@ -1590,6 +1590,17 @@ async def _create_internal_ga_triggers(conn: aiosqlite.Connection, columns: tupl
             )
 
 
+_MIGRATION_V61_AUDIO = """
+CREATE TABLE IF NOT EXISTS audio_clips (
+    media_id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    name_key TEXT UNIQUE NOT NULL,
+    duration REAL NOT NULL,
+    audio BLOB NOT NULL
+);
+"""
+
+
 # List of (version, sql_or_callable) tuples — append new migrations here
 MIGRATIONS: list[tuple[int, str | Callable]] = [
     (1, _MIGRATION_V1),
@@ -1654,6 +1665,7 @@ MIGRATIONS: list[tuple[int, str | Callable]] = [
     (58, _migration_v58_cron_dialect),
     # V59 only existed on the development branch of #1313 and is skipped like V30/V31.
     (60, _migration_v60_knx_imported_dpts),
+    (61, _MIGRATION_V61_AUDIO),
 ]
 
 

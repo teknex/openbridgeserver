@@ -1,0 +1,68 @@
+import { expect, test } from '@playwright/test'
+
+test('admin approves, previews, copies and removes an announcement', async ({ page }) => {
+  const name = 'Audio ' + Date.now()
+  const frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x94, 0xc0]), Buffer.alloc(380)])
+  const mp3 = Buffer.concat(Array(40).fill(frame))
+  const panel = page.getByTestId('audio-tab')
+  const tab = page.getByRole('button', { name: 'Audio', exact: true })
+  // Exercise the LAN fallback even on a secure localhost origin.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined })
+    document.addEventListener('copy', () => {
+      document.body.dataset.copied = (document.activeElement as HTMLTextAreaElement).value
+    })
+  })
+  await page.goto('/settings?tab=audio')
+  await expect(panel).toContainText('Durchsagen')
+  await expect(panel).toContainText('20 MiB')
+  await page.getByTestId('help-button-settings-audio').click()
+  const help = page.getByTestId('help-drawer-iframe')
+  await expect(help).toHaveAttribute('src', /\/de\/settings\/audio.*#settings-audio/)
+  await expect(help.contentFrame().locator('#settings-audio')).toBeVisible()
+  await page.getByTestId('help-drawer-close').click()
+  await panel.getByLabel('Name').fill(name)
+  const file = panel.locator('input[type=file]')
+  await file.setInputFiles({ name: 'bad.mp3', mimeType: 'audio/mpeg', buffer: mp3.subarray(0, -1) })
+  await panel.getByRole('button', { name: 'Hochladen' }).click()
+  await expect(panel.getByRole('alert')).toContainText('gültige MP3')
+  await file.setInputFiles({ name: 'test.mp3', mimeType: 'audio/mpeg', buffer: mp3 })
+  await panel.getByRole('button', { name: 'Hochladen' }).click()
+  const row = panel.getByRole('listitem').filter({ hasText: name })
+  await expect(row).toContainText('0,96 s')
+  await expect(row.locator('audio')).toHaveCount(0)
+  const id = await row.locator('code').innerText()
+  await row.getByText('ID kopieren').click()
+  await expect(page.locator('body')).toHaveAttribute('data-copied', id)
+  await row.getByText('Anhören').click()
+  await expect.poll(() => row.locator('audio').evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0)
+  await row.getByText('Löschen').click()
+  await expect(page.getByText(/Verweise in Logikblättern/)).toContainText(id)
+  await page.getByRole('button', { name: 'Abbrechen', exact: true }).click()
+  await expect(row).toBeVisible()
+  await panel.getByText('Zur Datenbanksicherung').click()
+  await expect(page.locator('#database-backup')).toBeInViewport()
+  await page.getByRole('button', { name: 'Allgemein', exact: true }).click()
+  const language = page.getByTestId('select-language')
+  async function changeLanguage(code: string) {
+    const saved = page.waitForResponse(r => r.url().endsWith('/system/settings') && r.request().method() === 'PUT')
+    await language.selectOption(code)
+    expect((await saved).ok()).toBe(true)
+  }
+  await changeLanguage('en')
+  try {
+    await tab.click()
+    await expect(panel).toContainText('Uploading approves')
+    await page.getByTestId('help-button-settings-audio').click()
+    await expect(help).toHaveAttribute('src', /\/en\/settings\/audio.*#settings-audio/)
+    await expect(help.contentFrame().locator('#settings-audio')).toBeVisible()
+    await page.getByTestId('help-drawer-close').click()
+    await row.getByText('Delete').click()
+    await expect(page.getByText(/Logic sheets that reference/)).toContainText(name)
+    await page.getByTestId('btn-confirm').click()
+    await expect(row).toHaveCount(0)
+  } finally {
+    await page.getByRole('button', { name: 'General', exact: true }).click()
+    await changeLanguage('de')
+  }
+})

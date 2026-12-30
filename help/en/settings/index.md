@@ -6,7 +6,7 @@ title: Settings
 
 Settings bundles every configuration and administration area of the Admin GUI into a single
 tabbed page. Which tabs are visible depends on the signed-in user's permissions — **Users**,
-**Security**, **Support**, **Visu devices**, **Visu alarms**, and **Data Management** are admin-only.
+**Security**, **Support**, **Visu devices**, **Visu alarms**, **Audio**, and **Data Management** are admin-only.
 
 | Tab | Contents |
 |---|---|
@@ -24,5 +24,6 @@ tabbed page. Which tabs are visible depends on the signed-in user's permissions 
 | [Hierarchy](./hierarchy) | Tree structures (e.g. building, floor, room) for grouping data points and Logic graphs |
 | [Data Management](./importexport) | Import and export of configuration, database, and KNX project |
 | [Icons](./icons) | Browse, import, and clean up the icon library |
+| [Audio](./audio) | Manage, preview and back up recordings for announcements |
 | [History DB](./history) | Database and filters of long-term history recording |
 | [Danger Zone](./dangerzone) | Irreversible deletions of data points, bindings, and logic |

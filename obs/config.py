@@ -36,6 +36,25 @@ class ServerSettings(BaseModel):
     log_level: str = "INFO"
 
 
+class AudioSettings(BaseModel):
+    base_url: HttpUrl | None = None
+    allowed_networks: list[str] = Field(default_factory=list)
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base(cls, value: HttpUrl | None) -> HttpUrl | None:
+        if value and any(part is not None for part in (value.username, value.password, value.query, value.fragment)):
+            raise ValueError("Audio base URL must omit credentials, query and fragment")
+        return value
+
+    @field_validator("allowed_networks")
+    @classmethod
+    def validate_networks(cls, value: list[str]) -> list[str]:
+        from obs.adapters.webhook.ingress import normalise_entries
+
+        return normalise_entries(value)
+
+
 class MqttSettings(BaseModel):
     host: str = "localhost"
     port: int = 1883
@@ -256,6 +275,7 @@ class Settings(BaseSettings):
     )
 
     server: ServerSettings = Field(default_factory=ServerSettings)
+    audio: AudioSettings = Field(default_factory=AudioSettings)
     mqtt: MqttSettings = Field(default_factory=MqttSettings)
     database: DatabaseSettings = Field(default_factory=lambda: DatabaseSettings(path=_resolve_default_db_path()))
     message_archive: MessageArchiveSettings = Field(default_factory=MessageArchiveSettings)

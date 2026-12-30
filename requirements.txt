@@ -21,6 +21,9 @@ pymodbus[serial]>=3.17.0,<3.18.0
 pyownet>=0.10.0,<1         # OWFS/owserver TCP client; last released 2019, small stable protocol surface
 pysnmp>=7.1.26,<8          # SNMPv1/v2c/v3 adapter; 6.x restructured hlapi paths
 
+# Bounded MP3 validation and decoding
+miniaudio>=1.73,<2
+
 # Authentication
 python-jose[cryptography]>=3.5.0,<4
 bcrypt>=5.0.0

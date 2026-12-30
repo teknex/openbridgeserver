@@ -21,7 +21,7 @@ Restore, siehe unten für den vollständigen Weg).
 ## Datenbanksicherung erstellen / wiederherstellen (SQLite) {#settings-importexport-db}
 
 **Datenbanksicherung erstellen** — lädt die vollständige SQLite-Datenbank herunter, inklusive
-aller Historiendaten und Konfigurationen.
+aller Historiendaten, Audioaufnahmen, IDs und Konfigurationen.
 
 **Datenbank wiederherstellen** — spielt eine solche Datei ein und **überschreibt dabei alle
 aktuellen Daten vollständig** (kein Upsert wie oben):
@@ -50,8 +50,7 @@ Zeitplans aus.
 **Wiederherstellen** — wählt eine gespeicherte Autobackup-Sicherung aus und spielt sie ein,
 mit derselben Upsert-Semantik wie bei der regulären JSON-Wiederherstellung: bestehende
 Einträge werden aktualisiert, fehlende neu angelegt, seit der Sicherung gelöschte Einträge
-bleiben erhalten. Für einen wirklich vollständigen Restore aus einem Autobackup: zuerst
-Factory-Reset (Gefahrenzone-Tab), dann wiederherstellen.
+bleiben erhalten. JSON und Autobackups lassen lokale [Audioaufnahmen](./audio) unverändert. Ein Werksreset löscht sie. Nur eine vollständige Datenbanksicherung enthält die Aufnahmen und ihre IDs.
 
 ## KNX-Projekt importieren {#settings-importexport-knx}
 

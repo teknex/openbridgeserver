@@ -20,8 +20,7 @@ runs:
 - **Delete KNX group addresses** — deletes all imported KNX group addresses (only active when
   some exist).
 - **Reset to factory settings** — deletes everything at once: data points, bindings,
-  adapters, KNX group addresses, logic graphs, icons, and the FontAwesome API key. **User
+  adapters, KNX group addresses, logic graphs, audio recordings, icons, and the FontAwesome API key. **User
   accounts are the sole exception and are kept.**
 
-For a complete restore after a factory reset from a backup, see Data Management → Restore
-autobackup.
+Factory reset clears recordings and player links. Save the [full database](./importexport#settings-importexport-db) first. JSON and automatic backups omit recordings.

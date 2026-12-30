@@ -6,7 +6,7 @@
     </div>
 
     <!-- Tabs -->
-    <div class="flex gap-1 border-b border-slate-200 dark:border-slate-700/60">
+    <div class="flex flex-wrap gap-1 border-b border-slate-200 dark:border-slate-700/60">
       <button v-for="tab in tabs" :key="tab.id" @click="activeTab = tab.id"
         :class="['px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px',
           activeTab === tab.id && tab.id === 'dangerzone' ? 'text-red-500 dark:text-red-400 border-red-500' :
@@ -657,7 +657,7 @@
       </div>
 
       <!-- Datenbanksicherung erstellen (download) -->
-      <div class="card p-5 flex flex-col gap-3">
+      <div id="database-backup" class="card p-5 flex flex-col gap-3">
         <div class="flex items-center justify-between">
           <h3 class="font-semibold text-sm text-slate-800 dark:text-slate-100">{{ $t('settings.importexport.dbExportTitle') }}</h3>
           <HelpButton help-id="settings-importexport-db" />
@@ -1138,6 +1138,8 @@
         </div>
       </div>
     </div>
+
+    <AudioSettingsPanel v-if="activeTab === 'audio' && auth.isAdmin" @backup="showDatabaseBackup" />
 
     <!-- ── Icons Library ── -->
     <div v-if="activeTab === 'icons'" class="flex flex-col gap-4" data-testid="icons-tab" :class="{ 'pointer-events-none select-none opacity-60': isDemo }">
@@ -1646,6 +1648,7 @@ import { useTz } from '@/composables/useTz'
 import Badge            from '@/components/ui/Badge.vue'
 import Spinner          from '@/components/ui/Spinner.vue'
 import HierarchyManager from '@/components/HierarchyManager.vue'
+import AudioSettingsPanel from '@/components/settings/AudioSettingsPanel.vue'
 import UserRightsEditor from '@/components/settings/UserRightsEditor.vue'
 import VisuAlarmsPanel from '@/components/settings/VisuAlarmsPanel.vue'
 import VisuDevicesPanel from '@/components/settings/VisuDevicesPanel.vue'
@@ -1763,6 +1766,12 @@ function activateTabFromRoute() {
   }
 }
 
+async function showDatabaseBackup() {
+  activeTab.value = 'importexport'
+  await nextTick()
+  document.getElementById('database-backup').scrollIntoView({ block: 'start' })
+}
+
 async function scrollToRouteHash() {
   const hash = window.location.hash || ''
   if (!hash) return
@@ -1868,6 +1877,7 @@ const tabs = computed(() => [
   { id: 'hierarchy',    label: t('settings.tabs.hierarchy') },
   ...(auth.isAdmin || isDemo.value ? [{ id: 'importexport', label: t('settings.tabs.importexport') }] : []),
   { id: 'icons',        label: t('settings.tabs.icons') },
+  ...(auth.isAdmin ? [{ id: 'audio', label: t('settings.tabs.audio') }] : []),
   { id: 'history',      label: t('settings.tabs.history') },
   { id: 'dangerzone',   label: t('settings.tabs.dangerzone') },
 ])

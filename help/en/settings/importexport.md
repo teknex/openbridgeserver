@@ -19,8 +19,7 @@ are left untouched (not a full restore, see below for that).
 
 ## Create / restore database backup (SQLite) {#settings-importexport-db}
 
-**Create database backup** — downloads the full SQLite database, including all history data
-and configuration.
+**Create database backup** — downloads the full SQLite database, including history, audio recordings, IDs and configuration.
 
 **Restore database** — uploads such a file and **completely overwrites all current data**
 (not an upsert like above):
@@ -47,8 +46,7 @@ retain are configurable; "Back up now" triggers an immediate backup outside the 
 
 **Restore** — selects a saved autobackup and restores it, with the same upsert semantics as
 the regular JSON restore above: existing entries are updated, missing ones created, entries
-deleted since the backup remain untouched. For a truly complete restore from an autobackup:
-factory-reset first (Danger Zone tab), then restore.
+deleted since the backup remain untouched. JSON and automatic restores leave local [recordings](./audio) untouched. A factory reset deletes them. Only a full database backup contains recordings and their IDs.
 
 ## Import KNX project {#settings-importexport-knx}
 
