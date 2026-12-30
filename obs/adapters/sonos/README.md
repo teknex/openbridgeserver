@@ -40,7 +40,7 @@ quality and sets AudioClip to `unknown` with uncertain quality. The next
 successful poll restores fresh values. Polls are 5–3600 seconds apart
 (default 30). Instances are read-only by default.
 
-During polling, only an enabled `audio_clip` binding triggers a WebSocket
+During polling, catalogue mode or an enabled `audio_clip` binding triggers a WebSocket
 query. A successful read of the matching player's capability list without
 `AUDIO_CLIP` means `unsupported`. A missing or failed read means `unknown`
 and leaves the other metrics intact. This measures advertised capability
@@ -48,7 +48,32 @@ only. Some S1 players omit the full household ID from the initial reply.
 If known, supply it as optional `household_id`. The released client has no
 automatic status fallback. No cloud credentials are required.
 
-## Optional native AudioClip
+## Catalogue announcements
+
+Set `playback` to `native` with `clip_enabled` false. Set `volume_limit` (default 30).
+Use dedicated STRING DEST `audio_request` and `audio_cancel` objects and
+STRING SOURCE `audio_ready` and `audio_status`. Admin reads the binding schema's
+metrics to display the type, direction and prerequisite for all thirteen metrics.
+Use the [integrated example](../../../help/en/adapters/sonos.md#sonos-example)
+for two requests, targeted cancellation and separate receipt timers.
+
+One issuer freezes session, episode, order, UTC deadline, priority (0–255),
+recording ID and integer volume. Use version 1 JSON up to 2048 UTF-8 bytes.
+Orders are positive integers below 2⁵³. Use 1–64 ASCII letters, digits,
+underscores or hyphens for the episode. Redeliver the same request unchanged.
+A higher priority may interrupt only after successful media and eligibility checks.
+Wait for matching terminal evidence. Recheck the deadline after waits.
+Never infer audible output from a reply. Ordinary transport control is
+unavailable because even a marker can be copied along with the source.
+
+Use authenticated API or Logic writes. MQTT /set, initialisation and direct
+binding seeds have no live command authority. Do not construct a new request
+from untrusted, cached or debug values. Session changes invalidate all old
+requests. Keep private playback URLs out of objects. The player needs LAN access
+to the configured Audio endpoint. Check [delivery](../../../help/en/settings/audio.md)
+if browser preview works but the speaker stays silent.
+
+## Fixed native AudioClip
 
 **sonos-websocket 0.2.0 supports readings only.** OBS rejects playback
 configuration unless the client exposes `SonosCommandOutcomeUnknown`.
@@ -110,8 +135,12 @@ to avoid accumulating unused future numbers.
   `cancel_unknown` even if the reply timed out.
   A missing terminal event after 60 seconds or a lost subscription yields
   `status_unknown`. OBS never retries or switches to ordinary playback.
-  Reloading bindings, disabling or restarting closes the socket and drops
-  ownership. A clip already sent can still play to completion.
+  Reloading bindings or disabling first inhibits requests and attempts bounded
+  owned cancellation. A clip already sent can still play to completion.
+  Uncertain effects block playback across restarts and replacement instances.
+  Follow [recovery](../../../help/en/adapters/sonos.md#sonos-recovery) before
+  releasing a hold. Upgrading a fixed setup or restoring a backup requires
+  verification of the sender's highest issued number, including cancellations.
 
 ## Dependencies and verification
 

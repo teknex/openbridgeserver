@@ -153,6 +153,13 @@ async def start_all(event_bus: Any, db: Any, value_getter: Any = None) -> None:
 
 async def stop_all() -> None:
     """Alle laufenden Adapter-Instanzen trennen."""
+    # Signal bounded device cleanup together. Keep the existing disconnect order.
+    for instance in list(_instances.values()):
+        if signal := getattr(type(instance), "begin_shutdown", None):
+            try:
+                signal(instance)
+            except Exception:
+                logger.exception("Adapter shutdown signal failed")
     for instance_id, instance in list(_instances.items()):
         try:
             await instance.disconnect()

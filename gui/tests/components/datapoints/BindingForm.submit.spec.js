@@ -37,6 +37,14 @@ beforeEach(() => {
   vi.doMock('@/api/client', () => ({
     dpApi: { createBinding, updateBinding },
     adapterApi: {
+      bindingSchema: vi.fn().mockResolvedValue({ data: { metrics: Object.fromEntries(
+        ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip', 'clip_play', 'clip_cancel', 'clip_status', 'audio_request', 'audio_cancel', 'audio_status', 'audio_ready']
+          .map((key, i) => [key, {
+            type: [0, 3].includes(i) ? 'BOOLEAN' : [2, 6, 7].includes(i) ? 'INTEGER' : 'STRING',
+            direction: [6, 7, 9, 10].includes(i) ? 'DEST' : 'SOURCE',
+            mode: i < 6 ? 'read' : i < 9 ? 'fixed' : 'native',
+          }]),
+      ) } }),
       listInstances:      vi.fn().mockResolvedValue({ data: ALL_INSTANCES }),
       knxDpts:            vi.fn().mockResolvedValue({ data: [] }),
       knxGroupAddresses:  vi.fn().mockResolvedValue({ data: [] }),
@@ -57,6 +65,7 @@ async function mountForm(props = {}) {
   const mod = await import('@/components/datapoints/BindingForm.vue')
   const wrapper = mount(mod.default, {
     props: { dpId: 'dp-1', dpPersistValue: false, dpDataType: 'FLOAT', ...props },
+    global: { stubs: { HelpButton: true } },
     attachTo: document.body,
   })
   await flushPromises()
@@ -83,7 +92,9 @@ describe('BindingForm — Sonos', () => {
     const select = w.get('#sonos-metric')
     expect(select.findAll('option').map(o => o.element.value)).toEqual([
       'available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip',
+      'clip_play', 'clip_cancel', 'clip_status', 'audio_request', 'audio_cancel', 'audio_status', 'audio_ready',
     ])
+    expect(w.get('option[value="audio_request"]').element.disabled).toBe(true)
     await select.setValue('audio_clip')
     await submit(w)
     expect(createBinding).toHaveBeenCalledWith('dp-1', expect.objectContaining({
@@ -101,7 +112,7 @@ describe('BindingForm — Sonos', () => {
       adapter_instance_id: 'sonos-2', direction, config: { metric },
     }))
     await selectInstance(w, 'sonos-1')
-    expect(w.get('#sonos-metric').element.value).toBe('available')
+    expect(w.get('#sonos-metric').element.value).toBe(metric)
     w.unmount()
   })
 

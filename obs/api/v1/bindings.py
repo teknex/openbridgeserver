@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
+from obs.adapters.sonos import configuration as sonos
 from obs.api.audit import contract_audit, set_contract_audit_resource_id
 from obs.api.auth import Principal, get_current_principal
 from obs.api.authz import AuthzAction, AuthzTarget, authorize
@@ -706,6 +707,7 @@ async def create_binding(
         # Inside the lock, which a DataPoint type change also takes, so the
         # type cannot change between this check and the insert.
         _validate_binding_data_type(adapter_type, config, dp_id)
+        await sonos.check_binding(db, adapter_type, body.adapter_instance_id, dp_id, binding_id, body.model_dump())
         if body.enabled:
             await _reject_binding_reading_alias(db, adapter_type, body.direction, config, str(body.adapter_instance_id))
         # Inside the lock, which every other binding create/update also takes,
@@ -862,6 +864,14 @@ async def _update_binding_once(
         # See create_binding(): the type check belongs inside the lock.
         if "config" in updates:
             _validate_binding_data_type(row["adapter_type"], config, dp_id)
+        await sonos.check_binding(
+            db,
+            row["adapter_type"],
+            row["adapter_instance_id"],
+            dp_id,
+            binding_id,
+            {**dict(row), **updates, "config": config, "value_map": value_map_new},
+        )
         if enabled and updates.keys() & {"config", "direction", "enabled"}:
             await _reject_binding_reading_alias(db, row["adapter_type"], direction, config, row["adapter_instance_id"])
         # See create_binding(): the uniqueness check belongs inside the lock.

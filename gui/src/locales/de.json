@@ -243,6 +243,41 @@
     "systemReadOnly": "Systemdatenpunkt: wird von OBS verwaltet und kann nur gelesen werden."
   },
   "adapters": {
+    "sonos": {
+      "allModes": "Alle Betriebsarten",
+      "overview": "Player und verknüpfte Objekte",
+      "poll": "Letzte erfolgreiche Abfrage",
+      "change": "Letzte Änderung",
+      "last": "Letztes Ergebnis",
+      "mode": {
+        "read": "Katalog aus",
+        "native": "AudioClip aus Katalog",
+        "fixed": "Fester Clip"
+      },
+      "ordinary": "Normale Wiedergabe gesperrt – kann Musik stoppen",
+      "off": "(inaktiv)",
+      "confirm": "Sender angehalten, Player geprüft und ggf. manuell gestoppt. Verlauf verifiziert.",
+      "pending": "Wiedergabe unklar. Player prüfen und bei Bedarf manuell stoppen.",
+      "bound": "Höchste vom Sender vergebene Nummer (OBS kennt {n})",
+      "recover": "Prüfen und Sperre aufheben",
+      "failure": "Erneut laden und Berechtigungen, Player und Verlauf prüfen.",
+      "invalid": "Objekttyp und Modus prüfen. Befehle und Antworten ohne Filter oder Umrechnung verknüpfen.",
+      "state": {
+        "preflight": "Fähigkeit wird vor jedem festen Clip geprüft",
+        "soco": "SoCo fehlt",
+        "websocket": "AudioClip-Client fehlt",
+        "unreachable": "Player nicht erreichbar oder ID falsch",
+        "disabled": "Nur Lesen",
+        "recovery": "Wiederherstellung erforderlich",
+        "bindings": "Befehlsbindungen oder zweiten Sender prüfen",
+        "busy": "Beschäftigt",
+        "muted": "Stummgeschaltet",
+        "grouped": "Gruppiert",
+        "unsupported": "AudioClip nicht unterstützt",
+        "unknown": "AudioClip-Unterstützung unklar",
+        "ready": "Bereit"
+      }
+    },
     "title": "Adapter-Instanzen",
     "subtitle": "Protokoll-Adapter konfigurieren und verwalten",
     "newInstance": "+ Neue Instanz",
@@ -392,7 +427,11 @@
         "audio_clip": "AudioClip-Unterstützung (STRING)",
         "clip_play": "Clip starten (INTEGER, neue Anfragenummer)",
         "clip_cancel": "Clip abbrechen (INTEGER, gleiche Anfragenummer)",
-        "clip_status": "Clip-Status (STRING)"
+        "clip_status": "Clip-Status (STRING)",
+        "audio_request": "Durchsage starten",
+        "audio_cancel": "Abbrechen oder Folge schließen",
+        "audio_status": "Ergebnis je Ereignis",
+        "audio_ready": "Bereitschaft und Sitzung"
       },
       "adapterInstanceLabel": "Adapter-Instanz *",
       "selectInstance": "Instanz wählen …",
@@ -938,6 +977,14 @@
         "clip_volume": {
           "title": "Clip-Lautstärke",
           "description": "Vor dem Aktivieren der Wiedergabe einen Wert von 1 bis 100 setzen."
+        },
+        "playback": {
+          "title": "Katalogwiedergabe",
+          "description": "Bei festem Clip ausgeschaltet lassen. Nur für einzelne, nicht stummgeschaltete Player."
+        },
+        "volume_limit": {
+          "title": "Maximale Lautstärke",
+          "description": "Für Durchsagen aus dem Katalog, 1 bis 100."
         }
       },
       "MODBUS_TCP": {

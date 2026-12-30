@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from obs.adapters.knx.group_address import GROUP_ADDRESS_STYLES, normalize_ga, style_from_addresses
+from obs.adapters.sonos import configuration as sonos
 from obs.api.audit import AuditLogWriter, AuditOutcome, audit_payload_sha256, build_audit_context
 from obs.api.auth import get_admin_user
 from obs.api.v1.authz import _canonical_principal_id, _require_grant_targets
@@ -556,7 +557,7 @@ async def export_config(
     # und außer Update-Kanal und -Status (#1370) und Telemetrie (#1235), die zur jeweiligen Installation gehören)
     setting_rows = await db.fetchall(
         f"SELECT key, value FROM app_settings WHERE key != 'icons.fontawesome_api_key' AND key NOT LIKE '{_UPDATE_SETTING_PREFIX}%' "
-        f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%' AND key != ? ORDER BY key",
+        f"AND key NOT LIKE '{_TELEMETRY_SETTING_PREFIX}%' AND key NOT LIKE 'sonos.%' AND key != ? ORDER BY key",
         (DELIVERY_KEY,),
     )
     app_settings = [ExportedAppSetting(key=r["key"], value=r["value"]) for r in setting_rows]
@@ -1026,29 +1027,34 @@ async def import_config(
                 ),
             )
 
+    sonos_ids = {ai.id for ai in instances_to_upsert if ai.adapter_type == "SONOS"}
+    sonos_ids.update(b.adapter_instance_id for b in body.bindings if b.adapter_type == "SONOS" and b.adapter_instance_id)
     invalid_message_instances = await _validate_import_message_instance_configs(instances_to_upsert, body.bindings, db)
 
     for ai in instances_to_upsert:
         try:
             if ai.id in invalid_message_instances:
                 raise ValueError(invalid_message_instances[ai.id])
-            await db.execute_and_commit(
-                """INSERT INTO adapter_instances
-                   (id, adapter_type, name, config, enabled, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE
-                   SET name=excluded.name, config=excluded.config,
-                       enabled=excluded.enabled, updated_at=excluded.updated_at""",
-                (
-                    ai.id,
-                    ai.adapter_type,
-                    ai.name,
-                    json.dumps(ai.config),
-                    int(ai.enabled),
-                    now,
-                    now,
-                ),
-            )
+            async with sonos.writer(db, ai.adapter_type, ai.id, ai.config, ai.enabled):
+                if ai.adapter_type == "SONOS":
+                    await db.execute_and_commit("INSERT OR IGNORE INTO sonos_state(instance,uncertain) VALUES(?,1)", (ai.id,))
+                await db.execute_and_commit(
+                    """INSERT INTO adapter_instances
+                       (id, adapter_type, name, config, enabled, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?)
+                       ON CONFLICT(id) DO UPDATE
+                       SET name=excluded.name, config=excluded.config,
+                           enabled=excluded.enabled, updated_at=excluded.updated_at""",
+                    (
+                        ai.id,
+                        ai.adapter_type,
+                        ai.name,
+                        json.dumps(ai.config),
+                        int(ai.enabled),
+                        now,
+                        now,
+                    ),
+                )
             result.adapter_instances_upserted += 1
         except Exception as exc:
             logger.exception(f"AdapterInstance {ai.id} failed")
@@ -1065,6 +1071,8 @@ async def import_config(
             )
             effective_adapter_type = existing_binding["adapter_type"] if existing_binding is not None else b_data.adapter_type
             effective_instance_id = existing_binding["adapter_instance_id"] if existing_binding is not None else b_data.adapter_instance_id
+            if effective_adapter_type == "SONOS" and effective_instance_id:
+                sonos_ids.add(effective_instance_id)
             formula = (b_data.value_formula or "").strip() or None
             if formula:
                 err = validate_formula(formula)
@@ -1118,6 +1126,7 @@ async def import_config(
             # type cannot change between this check and the write (#1548).
             async with reg.external_write_lock:
                 _validate_binding_data_type(effective_adapter_type, config, uuid.UUID(str(effective_dp_id)))
+                await sonos.check_binding(db, effective_adapter_type, effective_instance_id, effective_dp_id, b_id, b_data.model_dump())
                 if existing_binding:
                     await db.execute_and_commit(
                         """UPDATE adapter_bindings
@@ -1334,6 +1343,10 @@ async def import_config(
 
         event_bus = get_event_bus()
         await adapter_registry.stop_all()
+        # Partial imports must not start a Sonos writer with a missing cancel or status binding.
+        if result.errors:
+            for instance_id in sonos_ids:
+                await db.execute_and_commit("UPDATE adapter_instances SET enabled=0 WHERE id=? AND adapter_type='SONOS'", (instance_id,))
         await adapter_registry.start_all(event_bus, db)
         result.adapters_restarted = len(adapter_registry.get_all_instances())
     except Exception as exc:
@@ -1472,7 +1485,7 @@ async def import_config(
     imported_datetime_settings: dict[str, str] = {}
     deferred_alarms = None
     for s in body.app_settings:
-        if s.key == DELIVERY_KEY or s.key.startswith((_UPDATE_SETTING_PREFIX, _TELEMETRY_SETTING_PREFIX)):
+        if s.key == DELIVERY_KEY or s.key.startswith((_UPDATE_SETTING_PREFIX, _TELEMETRY_SETTING_PREFIX, "sonos.")):
             # Installation-specific: the update channel follows the installed
             # version, its status is a cache (#1370), and nobody on this
             # installation gave a consent found in a backup (#1235).

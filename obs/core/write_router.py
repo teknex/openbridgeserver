@@ -166,7 +166,7 @@ class WriteRouter:
         """
         from obs.models.types import DataTypeRegistry
 
-        logger.debug("WriteRouter.handle: dp_id=%s payload=%r", dp_id, raw_payload)
+        logger.debug("WriteRouter.handle: dp_id=%s", dp_id)
         dp = self._registry.get(dp_id)
         if dp is None:
             logger.warning("Write request for unknown DataPoint %s — ignored", dp_id)
@@ -189,6 +189,9 @@ class WriteRouter:
             logger.warning("Write request for non-writable DataPoint %s — ignored", dp_id)
             return
 
+        if any(_row_value(row, "adapter_type") == "SONOS" for row in active_rows):
+            # MQTT /set may be retained and has no live-intent provenance.
+            return
         dt = DataTypeRegistry.get(dp.data_type)
         payload_value, payload_was_json = _unwrap_mqtt_set_payload(raw_payload)
         if dt.name == "UNKNOWN":
@@ -234,9 +237,8 @@ class WriteRouter:
         The originating binding (event.binding_id) is skipped to avoid loopback.
         """
         logger.debug(
-            "WriteRouter.handle_value_event: dp=%s value=%r source_binding=%s",
+            "WriteRouter.handle_value_event: dp=%s source_binding=%s",
             event.datapoint_id,
-            event.value,
             event.binding_id,
         )
 
@@ -284,6 +286,9 @@ class WriteRouter:
             value,
             skip_binding_id=event.binding_id,
             suppress_confirmation_actions=True,
+            live_command=getattr(event, "source_adapter", None) in ("api", "logic")
+            and not getattr(event, "initialization", False)
+            and not getattr(event, "suppress_action_triggers", False),
         )
 
     async def write_binding(self, dp_id: uuid.UUID, binding_id: uuid.UUID, value: Any) -> None:
@@ -415,6 +420,7 @@ class WriteRouter:
         skip_binding_id: uuid.UUID | None,
         suppress_confirmation_actions: bool = False,
         only_binding_id: uuid.UUID | None = None,
+        live_command: bool = False,
     ) -> None:
         from obs.adapters import registry as adapter_registry
         from obs.adapters.base import ConfirmationActionToken, ConfirmationOrderTracker
@@ -448,6 +454,8 @@ class WriteRouter:
                     dp_id,
                     _row_value(row, "id") or "<unknown>",
                 )
+                continue
+            if binding.adapter_type == "SONOS" and (not live_command or not binding.adapter_instance_id or len(rows) != 1):
                 continue
             if skip_binding_id and binding.id == skip_binding_id:
                 logger.debug("WriteRouter: skipping originating binding %s", binding.id)
@@ -573,11 +581,10 @@ class WriteRouter:
                 else:
                     self._last_value.pop(binding.id, None)
                 logger.debug(
-                    "WriteRouter: wrote to adapter=%s instance=%s binding=%s value=%r",
+                    "WriteRouter: wrote to adapter=%s instance=%s binding=%s",
                     binding.adapter_type,
                     binding.adapter_instance_id,
                     binding.id,
-                    value,
                 )
             except Exception:
                 logger.exception(

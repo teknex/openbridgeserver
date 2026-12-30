@@ -41,6 +41,7 @@ from obs.adapters.homeassistant.importer import filter_entities as filter_ha_ent
 from obs.adapters.homeassistant.importer import plan_import as plan_ha_import
 from obs.adapters.homeassistant.profiles import profile_catalog
 from obs.adapters.knx.dpt_registry import DPTRegistry
+from obs.adapters.sonos import configuration as sonos
 from obs.api.audit import (
     AuditOutcome,
     contract_audit,
@@ -87,6 +88,7 @@ class AdapterInstanceOut(BaseModel):
     status_detail: str = ""  # non-localized fallback (issue #779)
     status_detail_code: str | None = None  # key suffix under adapters.statusDetail.*
     status_detail_params: dict = {}
+    sonos: dict | None = None
     bindings: int
     # May bind a read-only system DataPoint (#1370), see system_datapoint_bindable().
     system_bindable: bool = True
@@ -496,6 +498,7 @@ def _instance_out(row: Any, instance: Any | None, *, privileged: bool) -> Adapte
         status_detail=getattr(instance, "last_detail", "") if instance else "",
         status_detail_code=getattr(instance, "last_detail_code", None) if instance else None,
         status_detail_params=getattr(instance, "last_detail_params", {}) if instance else {},
+        sonos=instance.diagnostics() if privileged and row["adapter_type"] == "SONOS" and instance else None,
         bindings=len(instance.get_bindings()) if instance else 0,
         system_bindable=system_datapoint_bindable(row["adapter_type"]),
         created_at=row["created_at"],
@@ -655,20 +658,21 @@ async def create_instance(
         set_contract_audit_resource_id(request, instance_id)
     now = datetime.now(UTC).isoformat()
 
-    await db.execute_and_commit(
-        """INSERT INTO adapter_instances
-           (id, adapter_type, name, config, enabled, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?)""",
-        (
-            instance_id,
-            body.adapter_type,
-            body.name,
-            json.dumps(body.config),
-            int(body.enabled),
-            now,
-            now,
-        ),
-    )
+    async with sonos.writer(db, body.adapter_type, instance_id, body.config, body.enabled):
+        await db.execute_and_commit(
+            """INSERT INTO adapter_instances
+               (id, adapter_type, name, config, enabled, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (
+                instance_id,
+                body.adapter_type,
+                body.name,
+                json.dumps(body.config),
+                int(body.enabled),
+                now,
+                now,
+            ),
+        )
 
     # Hot-start wenn enabled
     if body.enabled:
@@ -778,6 +782,8 @@ async def update_instance(
 
         now = datetime.now(UTC).isoformat()
         async with contextlib.AsyncExitStack() as stack:
+            if row["adapter_type"] == "SONOS":
+                await stack.enter_async_context(sonos.writer(db, "SONOS", str(instance_id), json.loads(config_raw), enabled_new))
             if row["adapter_type"] == "MQTT" and instance_change_needs_alias_check(row["config"], config_raw, bool(row["enabled"]), enabled_new):
                 # A broker change can make an existing reading binding read a
                 # DataPoint's MQTT alias on the broker OBS publishes to (#1556).
@@ -928,6 +934,30 @@ async def test_instance(
         return _failed_test_result(request, TestResult(success=False, detail=str(exc)))
 
 
+class SonosRecovery(BaseModel):
+    confirmation: str
+    verified_high_water: int | None = Field(None, strict=True, ge=0, lt=2**53)
+
+
+@router.post(
+    "/instances/{instance_id}/sonos/recover", dependencies=[Depends(contract_audit("POST", "/api/v1/adapters/instances/{instance_id}/sonos/recover"))]
+)
+async def recover_sonos(
+    instance_id: uuid.UUID, body: SonosRecovery, _user: Principal | str = Depends(get_current_principal), db: Database = Depends(lambda: get_db())
+):
+    principal = _principal_from_dependency(_user)
+    await _ensure_instance_write_grant(db, principal, str(instance_id))
+    await _ensure_instance_mutation(db, principal, str(instance_id), "SONOS")
+    instance = adapter_registry.get_instance_by_id(str(instance_id))
+    if not instance or instance.adapter_type != "SONOS":
+        raise HTTPException(404, "No running Sonos instance")
+    try:
+        await instance.recover(body.confirmation, body.verified_high_water)
+    except Exception as exc:
+        raise HTTPException(409, "Recheck player and sender history") from exc
+    return instance.diagnostics()
+
+
 @router.post(
     "/instances/{instance_id}/restart",
     response_model=AdapterInstanceOut,
@@ -1015,6 +1045,10 @@ async def migrate_instance_bindings(
 
     bindings_to_migrate = []
     for binding_row in source_bindings:
+        if source_row["adapter_type"] == "SONOS":
+            metric = _json_config(binding_row["config"]).get("metric")
+            if metric not in sonos.METRICS or sonos.METRICS[metric]["mode"] != "read":
+                raise HTTPException(422, "Detach Sonos commands and feedback before migration")
         if binding_row["datapoint_id"] in target_datapoint_ids:
             skipped += 1
             continue

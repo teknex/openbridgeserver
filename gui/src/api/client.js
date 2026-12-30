@@ -128,6 +128,8 @@ export const adapterApi = {
     api.post(`/adapters/instances/${id}/test`, { config, unit_id: unitId }, { timeout: 60000 }),
   scanModbusUnits:    (id, config, first, last, signal) =>
     api.post(`/adapters/instances/${id}/test`, { config, unit_scan: { first, last } }, { timeout: 60000, signal }),
+  instanceBindings:   (id)              => api.get(`/adapters/instances/${id}/bindings`),
+  recoverSonos:       (id, data)        => api.post(`/adapters/instances/${id}/sonos/recover`, data),
   restartInstance:    (id)              => api.post(`/adapters/instances/${id}/restart`),
   migrateBindings:    (sourceId, targetInstanceId) =>
     api.post(`/adapters/instances/${sourceId}/bindings/migrate`, { target_instance_id: targetInstanceId }),

@@ -438,6 +438,7 @@ async def test_handle_value_event_forwards_skip_binding_id(monkeypatch):
         event.value,
         skip_binding_id=event.binding_id,
         suppress_confirmation_actions=True,
+        live_command=False,
     )
 
 

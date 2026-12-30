@@ -461,7 +461,7 @@ async def duplicate_datapoint(
                     # (token) of one endpoint for one DataPoint. Copying it would
                     # either clone the secret or leave a dead twin that loses the
                     # slug on reload, so the duplicate gets a fresh binding instead.
-                    "SELECT * FROM adapter_bindings WHERE datapoint_id=? AND adapter_type != 'WEBHOOK' ORDER BY created_at",
+                    "SELECT * FROM adapter_bindings WHERE datapoint_id=? AND adapter_type != 'WEBHOOK' AND NOT (adapter_type='SONOS' AND direction!='SOURCE') ORDER BY created_at",
                     (str(dp_id),),
                 )
                 await registry.insert(duplicate, connection=transaction)

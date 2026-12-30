@@ -1601,6 +1601,23 @@ CREATE TABLE IF NOT EXISTS audio_clips (
 """
 
 
+async def _migration_v62_sonos(conn):
+    await conn.executescript("""
+    CREATE TABLE IF NOT EXISTS sonos_state (
+        instance TEXT PRIMARY KEY, number INTEGER NOT NULL DEFAULT 0, event TEXT,
+        result TEXT, uncertain INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS sonos_effects (
+        player TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL, binding TEXT NOT NULL,
+        number INTEGER NOT NULL, event TEXT, deadline TEXT, phase TEXT NOT NULL, clip TEXT
+    );
+    """)
+    # A pre-upgrade backup has no proof of integer sender continuity.
+    async with conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adapter_instances'") as cursor:
+        if await cursor.fetchone():
+            await conn.execute("INSERT OR IGNORE INTO sonos_state(instance,uncertain) SELECT id,1 FROM adapter_instances WHERE adapter_type='SONOS'")
+
+
 # List of (version, sql_or_callable) tuples — append new migrations here
 MIGRATIONS: list[tuple[int, str | Callable]] = [
     (1, _MIGRATION_V1),
@@ -1666,6 +1683,7 @@ MIGRATIONS: list[tuple[int, str | Callable]] = [
     # V59 only existed on the development branch of #1313 and is skipped like V30/V31.
     (60, _migration_v60_knx_imported_dpts),
     (61, _MIGRATION_V61_AUDIO),
+    (62, _migration_v62_sonos),
 ]
 
 

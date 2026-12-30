@@ -68,7 +68,7 @@ export default defineConfig({
           },
           {
             text: 'Adapter',
-            items: [{ text: 'Adapter-Instanzen', link: '/de/adapters/list' }],
+            items: [{ text: 'Adapter-Instanzen', link: '/de/adapters/list' }, { text: 'Sonos', link: '/de/adapters/sonos' }],
           },
           {
             text: 'Historie',
@@ -170,7 +170,7 @@ export default defineConfig({
           },
           {
             text: 'Adapters',
-            items: [{ text: 'Adapter Instances', link: '/en/adapters/list' }],
+            items: [{ text: 'Adapter Instances', link: '/en/adapters/list' }, { text: 'Sonos', link: '/en/adapters/sonos' }],
           },
           {
             text: 'History',
@@ -238,6 +238,29 @@ export default defineConfig({
   },
 
   themeConfig: {
+    search: {
+      provider: 'local',
+      options: {
+        disableQueryPersistence: true,
+        locales: {
+          de: {
+            translations: {
+              button: { buttonText: 'Suche', buttonAriaLabel: 'Hilfe durchsuchen' },
+              modal: {
+                displayDetails: 'Details anzeigen', resetButtonTitle: 'Suche löschen',
+                backButtonTitle: 'Zurück', noResultsText: 'Keine Ergebnisse für',
+                footer: {
+                  selectText: 'Auswählen', selectKeyAriaLabel: 'Eingabetaste',
+                  navigateText: 'Navigieren', navigateUpKeyAriaLabel: 'Pfeil nach oben',
+                  navigateDownKeyAriaLabel: 'Pfeil nach unten', closeText: 'Schließen',
+                  closeKeyAriaLabel: 'Escape',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
     socialLinks: [
       { icon: 'github', link: 'https://github.com/open-bridge-project/openbridgeserver' },
     ],

@@ -1,7 +1,9 @@
 """Native AudioClip through OBS bindings and an isolated WebSocket player."""
 
 import asyncio
+import sqlite3
 import uuid
+from contextlib import closing
 
 import pytest
 import pytest_asyncio
@@ -13,6 +15,7 @@ from obs.adapters.sonos.adapter import SonosAdapter, SonosConfig
 from obs.core.event_bus import DataValueEvent, EventBus
 from obs.core.system_datapoints import SYSTEM_DATAPOINT_IDS
 from obs.db import database
+from obs.db.backup import copy_for_backup, restore_copy
 from obs.models.binding import AdapterBinding
 from tests.sonos_player import CLIP_CONFIG, CONFIG, OTHER, AudioPlayer, snapshot, synthetic_player, until  # noqa: F401
 
@@ -221,6 +224,11 @@ async def test_lost_or_bad_reply_then_recover(rig, player, monkeypatch, reply, r
     assert old.closed and events == [f"10:{result}"]
     await instance.write(play, 10)
     await instance.write(cancel, 10)
+    if result == "load_unknown":
+        assert instance.blocked
+        await instance.write(play, 11)
+        assert player.calls.count("loadAudioClip") == 1
+        await instance.recover(instance.confirmation, None)
     device.load = [{"success": True}, {"id": "next"}]
     device.after_load = (snapshot(("next", "ACTIVE")),)
     await instance.write(play, 11)
@@ -285,7 +293,7 @@ async def test_overlap_reload_restart(rig, player):
     task = instance._playback
     bindings = instance.get_bindings()
     await instance.reload_bindings(bindings)
-    assert events[-1] == "1:status_unknown" and task.done() and device.socket.closed
+    assert events[-1] == "1:dismissed" and task.done() and device.socket.closed
     await instance.write(cancel, 1)
     await instance.write(play, 2)
     await instance.disconnect()
@@ -303,7 +311,7 @@ async def test_overlap_reload_restart(rig, player):
         task = restarted._playback
     finally:
         await restarted.disconnect()
-    assert task.done() and device.socket.closed and "cancelAudioClip" not in player.calls
+    assert task.done() and device.socket.closed and player.calls.count("cancelAudioClip") == 1
 
 
 async def test_stop_during_discovery_contention(rig, player, monkeypatch):
@@ -474,13 +482,63 @@ async def test_terminal_subscriber_can_start_next_clip(rig, player, terminal):
     if terminal == "done":
         await finish(instance)
     else:
-        # A binding reload drains the old task. Its cleanup must leave the
-        # subscriber's explicitly requested second clip cancellable.
+        # Reload inhibits new submissions before requesting owned dismissal.
         await until(lambda: events[-1:] == ["1:active"])
         await instance.reload_bindings(instance.get_bindings())
+        assert events[-1] == "1:dismissed" and player.calls.count("loadAudioClip") == 1
+        return
     await until(lambda: events[-1:] in (["2:busy"], ["2:active"]))
     assert events == ["1:accepted", "1:active", f"1:{terminal}", "2:accepted", "2:active"]
     await instance.write(cancel, 2)
     await finish(instance)
     assert player.calls.count("loadAudioClip") == 2 and player.clips[-1][1] == {"id": "second"}
     assert events[-1] == "2:dismissed"
+
+
+async def test_fixed_backup_restart_and_verified_recovery(rig, player, tmp_path):
+    instance, play, cancel, device, _ = rig
+    device.after_load = (snapshot(("owned", "DONE")),)
+    db = database.get_db()
+    await instance.write(play, 40)
+    await finish(instance)
+    path = tmp_path / "saved.db"
+    with closing(sqlite3.connect(db._path)) as live, closing(sqlite3.connect(path)) as backup:
+        copy_for_backup(live, backup)
+        assert backup.execute("SELECT uncertain FROM sonos_state").fetchone() == (1,)
+    await instance.write(play, 41)
+    await finish(instance)
+    await instance.write(cancel, 42)
+    await instance.disconnect()
+    await db.disconnect()
+    await db.connect()
+    await instance.connect()
+    assert instance.high_water == 41 and not instance.uncertain
+    await instance.write(play, 42)
+    await instance.disconnect()
+    await db.disconnect()
+    with closing(sqlite3.connect(db._path)) as live, closing(sqlite3.connect(path)) as backup:
+        restore_copy(backup, live)
+    await db.connect()
+    await instance.connect()
+    assert instance.high_water == 40 and instance.uncertain
+    await until(lambda: instance.connected)
+    await instance.write(play, 41)
+    for bound in (None, 39):
+        with pytest.raises(ValueError):
+            await instance.recover(instance.confirmation, bound)
+    device.initial = snapshot(("other", "ACTIVE"))
+    with pytest.raises(ValueError):
+        await instance.recover(instance.confirmation, 42)
+    device.initial = snapshot()
+    old = instance.confirmation
+    await instance.disconnect()
+    await instance.connect()
+    with pytest.raises(ValueError):
+        await instance.recover(old, 42)
+    await instance.recover(instance.confirmation, 42)
+    for n in range(40, 43):
+        await instance.write(play, n)
+    assert player.calls.count("loadAudioClip") == 2 and "cancelAudioClip" not in player.calls
+    await instance.write(play, 43)
+    await finish(instance)
+    assert player.calls.count("loadAudioClip") == 3

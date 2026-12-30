@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 import aiohttp
-from sonos_websocket import SonosWebsocket
-from sonos_websocket.exception import SonosWebsocketError
+
+if TYPE_CHECKING:
+    from sonos_websocket import SonosWebsocket
 
 _STATUS_TIMEOUT = 60
 _TERMINAL = {"DONE", "DISMISSED", "ERROR", "INTERRUPTED"}
@@ -58,8 +60,15 @@ class ClipRequest:
         self.publish = publish
         self.cancel = asyncio.Event()
         self.failure = "skipped"
+        self.before_load = None
+        self.record = None
+        self.timeout = _STATUS_TIMEOUT
+        self.finish_at = None
+        self.clip_id = None
+        self.sent = False
 
-    async def play(self, client: SonosWebsocket, player: str, url: str, volume: int) -> str:
+    @staticmethod
+    async def inspect_slot(client: SonosWebsocket, player: str) -> dict[str, str] | None:
         # A subscription lasts only for this connection. Never attach a new
         # request to a previous socket, even after a successful command.
         socket: StatusSocket = client.ws
@@ -73,17 +82,33 @@ class ClipRequest:
             or header.get("response") != "subscribe"
             or any(header.get(k, v) != v for k, v in dict(socket.scope, cmdId=tag).items())
         ):
-            return "skipped"
+            return None
         async with asyncio.timeout(2):
             while not socket.initial:
                 await socket.next_event()
         previous = dict(socket.events)
         if socket.closed or any(status not in _TERMINAL for status in previous.values()):
-            return "skipped"
+            return None
         socket.events.clear()
+        return previous
+
+    async def play(self, client: SonosWebsocket, player: str, url: str, volume: int) -> str:
+        socket = client.ws
+        previous = await self.inspect_slot(client, player)
+        if previous is None or client.ws is not socket:
+            return "skipped"
         if self.cancel.is_set():
             return "cancelled_before_load"
 
+        if self.before_load:
+            refusal = await self.before_load()
+            if refusal:
+                return refusal
+        if self.cancel.is_set():
+            return "cancelled_before_load"
+        if client.ws is not socket or socket.closed:
+            return "skipped"
+        self.sent = True
         self.failure = "load_unknown"
         header, data = await client.play_clip(url, volume=volume)
         # The client validates command and scope but some replies use response.
@@ -94,6 +119,9 @@ class ClipRequest:
         clip_id = data["id"]  # validated by the non-replaying client
         if clip_id in previous:
             return "load_unknown"
+        self.clip_id = clip_id
+        if self.record:
+            await self.record("owned", clip_id)
         self.failure = "status_unknown"
         await self.publish(self.number, "accepted")
         return await self._watch(client, socket, clip_id)
@@ -101,7 +129,11 @@ class ClipRequest:
     async def _watch(self, client: SonosWebsocket, socket: StatusSocket, clip_id: str) -> str:
         # Bound all waits by one deadline. A timeout during cancel must still
         # let us process events already read while waiting for its reply.
-        deadline = asyncio.get_running_loop().time() + _STATUS_TIMEOUT
+        from sonos_websocket.exception import SonosWebsocketError
+
+        deadline = asyncio.get_running_loop().time() + self.timeout
+        if self.finish_at is not None:
+            deadline = min(deadline, self.finish_at)
         active = cancelled = False
         while True:
             for key, status in socket.events:
@@ -116,6 +148,11 @@ class ClipRequest:
             if not cancelled and self.cancel.is_set():
                 cancelled = True
                 self.failure = "cancel_unknown"
+                if self.record:
+                    await self.record("cancelling", clip_id)
+                if client.ws is not socket or socket.closed:
+                    return "cancel_unknown"
+                deadline = min(deadline, asyncio.get_running_loop().time() + 2.9)
                 acknowledgement = "cancel_unknown"
                 try:
                     async with asyncio.timeout_at(deadline):

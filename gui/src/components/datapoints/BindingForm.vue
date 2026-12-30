@@ -188,11 +188,13 @@
 
       <div v-if="selectedAdapterType === 'SONOS'" class="form-group">
         <label class="label" for="sonos-metric">{{ $t('adapters.bindingForm.sonos.metric') }}</label>
+        <HelpButton help-id="adapter-sonos" />
         <select id="sonos-metric" v-model="cfg.metric" class="input">
-          <option v-for="metric in sonosMetrics" :key="metric" :value="metric">
-            {{ $t(`adapters.bindingForm.sonos.${metric}`) }}
+          <option v-for="(spec, metric) in sonosMetrics" :key="metric" :value="metric" :disabled="sonosUnavailable(spec)">
+            {{ $t(`adapters.bindingForm.sonos.${metric}`) }} · {{ spec.type }} · {{ spec.direction }} · {{ $t(spec.mode === 'read' ? 'adapters.sonos.allModes' : 'adapters.sonos.mode.' + spec.mode) }}
           </option>
         </select>
+        <p v-if="sonosMetrics[cfg.metric] && sonosUnavailable(sonosMetrics[cfg.metric])" class="hint">{{ t('adapters.sonos.invalid') }}</p>
       </div>
 
       <!-- MESSAGE -->
@@ -348,6 +350,7 @@
 <script setup>
 import { ref, reactive, watch, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpButton from '@/components/ui/HelpButton.vue'
 import { dpApi, adapterApi } from '@/api/client'
 import Spinner    from '@/components/ui/Spinner.vue'
 import BindingFormKnx from '@/components/datapoints/binding-form/BindingFormKnx.vue'
@@ -417,8 +420,6 @@ const THROTTLE_FACTORS = { ms: 1, s: 1000, min: 60_000, h: 3_600_000 }
 
 // The adapter determines direction. Sonos command metrics are DEST, all others SOURCE.
 const DIRECTION_LOCKED_TYPES = ['ANWESENHEITSSIMULATION', 'MESSAGE', 'WEBHOOK', 'SONOS']
-const SONOS_COMMANDS = ['clip_play', 'clip_cancel']
-const SONOS_METRICS = ['available', 'transport', 'volume', 'mute', 'group_members', 'audio_clip']
 
 const form = reactive({
   adapter_instance_id:  '',
@@ -1148,13 +1149,21 @@ watch(selectedAdapterType, type => {
   if (type === 'SNMP' && !cfg.poll_interval) cfg.poll_interval = 30.0
 })
 
-const sonosMetrics = computed(() => selectedInstance.value?.config?.clip_enabled || props.initial?.config?.metric?.startsWith('clip_')
-  ? [...SONOS_METRICS, ...SONOS_COMMANDS, 'clip_status']
-  : SONOS_METRICS)
+const sonosMetrics = ref({})
+const sonosMode = computed(() => selectedInstance.value?.config?.clip_enabled ? 'fixed' : selectedInstance.value?.config?.playback || 'read')
+function sonosUnavailable(spec) {
+  return spec.type !== props.dpDataType || (spec.mode !== 'read' && spec.mode !== sonosMode.value)
+}
+watch(selectedAdapterType, async type => {
+  if (type !== 'SONOS') return
+  try {
+    sonosMetrics.value = (await adapterApi.bindingSchema(type)).data.metrics
+  } catch {
+    error.value = t('adapters.sonos.failure')
+  }
+}, { immediate: true })
 
 watch(selectedInstanceId, (newId, oldId) => {
-  if (selectedAdapterType.value === 'SONOS' && !sonosMetrics.value.includes(cfg.metric)) cfg.metric = 'available'
-
   if (oldId && selectedAdapterType.value === 'MESSAGE') {
     cfg.providers = []
   }
@@ -1608,7 +1617,12 @@ async function submit() {
         error.value = t(valueErrorKey); saving.value = false; return
       }
     }
-    const sonosCommand = selectedAdapterType.value === 'SONOS' && SONOS_COMMANDS.includes(cfg.metric)
+    const spec = selectedAdapterType.value === 'SONOS' && sonosMetrics.value[cfg.metric]
+    if (selectedAdapterType.value === 'SONOS' && (!spec || (form.enabled && sonosUnavailable(spec) && !props.initial))) {
+      error.value = t('adapters.sonos.invalid')
+      return
+    }
+    const sonosCommand = spec && spec.direction === 'DEST'
     const effectiveDirection = sonosCommand ? 'DEST' : DIRECTION_LOCKED_TYPES.includes(selectedAdapterType.value) ? 'SOURCE' : form.direction
     const throttleMs = form.throttle_value > 0
       ? Math.round(form.throttle_value * THROTTLE_FACTORS[form.throttle_unit]) : null
@@ -1625,6 +1639,10 @@ async function submit() {
       send_on_change:     form.send_on_change,
       send_min_delta:     (form.send_min_delta ?? 0) > 0     ? form.send_min_delta     : null,
       send_min_delta_pct: (form.send_min_delta_pct ?? 0) > 0 ? form.send_min_delta_pct : null,
+    }
+    if (spec && spec.mode !== 'read' && Object.values(filterPayload).some(Boolean)) {
+      error.value = t('adapters.sonos.invalid')
+      return
     }
     if (props.initial) {
       await dpApi.updateBinding(props.dpId, props.initial.id, {

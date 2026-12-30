@@ -337,6 +337,7 @@ ROUTE_SECURITY_CONTRACTS: Final[dict[RouteSignature, RouteSecurityContract]] = {
     ),
     ("POST", "/api/v1/adapters/instances/{instance_id}/test"): _policy("adapter_instance", "adapter.instance.tested", result=True),
     ("POST", "/api/v1/adapters/instances/{instance_id}/restart"): _policy("adapter_instance", "adapter.instance.restarted", result=True),
+    ("POST", "/api/v1/adapters/instances/{instance_id}/sonos/recover"): _policy("adapter_instance", "adapter.instance.recovered", result=True),
     ("POST", "/api/v1/adapters/instances/{source_instance_id}/bindings/migrate"): _policy(
         "adapter_instance",
         "adapter.bindings.migrated",

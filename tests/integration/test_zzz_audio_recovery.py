@@ -45,7 +45,9 @@ async def test_audio_recovery(client, auth_headers, tmp_path, monkeypatch):
     old.write_bytes(original)
     with closing(sqlite3.connect(old)) as conn:
         conn.execute("DROP TABLE audio_clips")
-        conn.execute("DELETE FROM schema_version WHERE version=61")
+        conn.execute("DROP TABLE sonos_effects")
+        conn.execute("DROP TABLE sonos_state")
+        conn.execute("DELETE FROM schema_version WHERE version>=61")
         conn.commit()
     recordings = {}
     for index in range(9):

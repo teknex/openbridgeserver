@@ -1,5 +1,6 @@
 <template>
   <div class="flex flex-col gap-4">
+    <HelpButton v-if="adapterType === 'SONOS'" help-id="adapter-sonos" />
     <template v-for="(prop, key) in schema.properties" :key="key">
       <!-- Boolean: checkbox + inline label -->
       <div v-if="!exclude.includes(key) && resolvedType(prop) === 'boolean'" class="form-group">
@@ -21,7 +22,7 @@
 
       <!-- All other types: label on top -->
       <div v-else-if="!exclude.includes(key)" class="form-group">
-        <label class="label">
+        <label class="label" :for="`sf-${key}`">
           {{ fieldLabel(key, prop) }}
           <span v-if="isRequired(key)" class="text-red-400 ml-0.5">*</span>
         </label>
@@ -29,16 +30,19 @@
         <!-- Enum → select -->
         <select
           v-if="prop.enum"
+          :id="`sf-${key}`"
           v-model="local[key]"
           class="input"
           :data-testid="`config-field-${key}`"
           @change="emitUpdate"
         >
-          <option v-for="opt in prop.enum" :key="String(opt)" :value="opt">{{ opt }}</option>
+          <option v-if="adapterType === 'SONOS' && key === 'playback'" disabled value="ordinary">{{ t('adapters.sonos.ordinary') }}</option>
+          <option v-for="opt in prop.enum" :key="String(opt)" :value="opt">{{ adapterType === 'SONOS' ? t('adapters.sonos.mode.' + opt) : opt }}</option>
         </select>
 
         <!-- Integer -->
         <input
+          :id="`sf-${key}`"
           v-else-if="resolvedType(prop) === 'integer'"
           type="number"
           step="1"
@@ -51,6 +55,7 @@
 
         <!-- Float/Number -->
         <input
+          :id="`sf-${key}`"
           v-else-if="resolvedType(prop) === 'number'"
           type="number"
           step="any"
@@ -63,6 +68,7 @@
 
         <!-- Password string -->
         <input
+          :id="`sf-${key}`"
           v-else-if="prop.format === 'password'"
           type="password"
           :value="local[key] ?? ''"
@@ -75,6 +81,7 @@
         <!-- String (including optional string | null) -->
         <input
           v-else
+          :id="`sf-${key}`"
           type="text"
           :value="local[key] ?? ''"
           class="input"
@@ -91,6 +98,7 @@
 </template>
 
 <script setup>
+import HelpButton from '@/components/ui/HelpButton.vue'
 import { reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 

@@ -178,6 +178,7 @@
               {{ anwesenheitHealth[a.id].message }}
             </div>
 
+            <SonosDetails v-if="a.adapter_type === 'SONOS'" :instance="a" @refresh="refreshInstances()" />
             <!-- Schema-based config form -->
             <div v-if="schemas[a.adapter_type]" class="mt-4">
               <label class="label mb-2">{{ $t('adapters.configLabel') }}</label>
@@ -445,6 +446,7 @@ import { adapterApi } from '@/api/client'
 import { useAdapterStore } from '@/stores/adapters'
 import { useAuthStore } from '@/stores/auth'
 import Badge         from '@/components/ui/Badge.vue'
+import SonosDetails from '@/components/adapters/SonosDetails.vue'
 import HelpButton    from '@/components/ui/HelpButton.vue'
 import Spinner       from '@/components/ui/Spinner.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'

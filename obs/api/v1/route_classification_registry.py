@@ -214,6 +214,7 @@ ROUTE_CLASSIFICATIONS: Final[dict[RouteSignature, RouteCategory]] = {
     ("POST", "/api/v1/adapters/instances/{instance_id}/iobroker/import"): "config_mutation",
     ("POST", "/api/v1/adapters/instances/{instance_id}/iobroker/import-preview"): "config_mutation",
     ("POST", "/api/v1/adapters/instances/{instance_id}/restart"): "config_mutation",
+    ("POST", "/api/v1/adapters/instances/{instance_id}/sonos/recover"): "config_mutation",
     ("POST", "/api/v1/adapters/instances/{instance_id}/test"): "config_mutation",
     ("POST", "/api/v1/adapters/instances/{source_instance_id}/bindings/migrate"): "config_mutation",
     ("POST", "/api/v1/adapters/{adapter_type}/test"): "config_mutation",
