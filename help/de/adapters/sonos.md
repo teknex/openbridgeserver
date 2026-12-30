@@ -33,7 +33,7 @@ Unter [Einstellungen → Audio](../settings/audio#settings-audio) eine MP3-Datei
 
 Ein eigenes internes STRING-Objekt ohne externe Schreibfreigabe verwenden. **Objekt lesen** mit **Objekt schreiben** auf `audio_request` verbinden, **Wert → Wert** und **Geändert → Trigger**. Beide Änderungsfilter ausschalten. Nur geprüfte vollständige Aufträge eines vertrauenswürdigen Senders zuführen. Der Geändert-Impuls belegt weder Qualität noch Aktualität. Bei Zeitablauf, Speichern oder Wiederverbindung keine neue Frist erzeugen.
 
-Nach Abschluss erneut mit Nummer 2 und eigener Frist auslösen. Bei erneuter Zustellung die ursprünglichen Daten beibehalten. Zum Abbruch von 2 folgenden Text an `audio_cancel` senden. Zum Schließen von A `op` auf `close` setzen und `order` entfernen. Ein früher Abbruch sperrt nur diese Nummer, Schließen dagegen alle späteren Aufträge in A. B beginnt mit 1. Nach 15 Sekunden Ruhe eine neue Folge verwenden.
+Nach Abschluss erneut mit Nummer 2 und eigener Frist auslösen. Bei erneuter Zustellung die ursprünglichen Daten beibehalten. Zum Abbruch von 2 folgenden Text an `audio_cancel` senden. Zum Schließen von A `op` auf `close` setzen und `order` entfernen. Ein früher Abbruch sperrt nur diese Nummer, Schließen dagegen alle späteren Aufträge in A. B beginnt mit 1. Nach 15 Sekunden Ruhe eine neue Folge verwenden. Auch bei voller Sitzung muss eine Wiederholung vor Ablauf der Ruhefrist starten. OBS prüft die Höchstfrist von fünf Sekunden beim Eingang. Wartezeit auf die Datenbank zählt zur ursprünglichen Startfrist.
 
 ```json
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
@@ -52,6 +52,8 @@ Ohne Antwort kann der Player die Aufnahme bereits geladen haben. Nie automatisch
 ## Auswertung und Wiederherstellung {#sonos-recovery}
 
 Schreiben übergibt den Auftrag. `received` bestätigt den Eingang beim Adapter, `accepted` die Player-Antwort und `active` eine Aktivitätsmeldung. `done_without_active` bedeutet Abschluss ohne beobachtete Aktivität. Weder `done` noch eine Annahme beweist Hörbarkeit. Nach `cancel_requested` oder `cancel_accepted` auf `dismissed` achten. Gleiche oder niedrigere Prioritäten erhalten busy. Höhere warten auf das bestätigte Ende. Abgelaufene, abgebrochene oder überholte Aufträge bleiben gesperrt.
+
+Auch bei belegter Datenbank kann OBS einen eindeutig zugeordneten Clip abbrechen. Bei `unknown` mit Grund `storage` ist der Abbruch noch ungeklärt. Vor einem neuen Auftrag das passende Ergebnis abwarten und die Bereitschaft prüfen. Bleibt die Wiederherstellung erforderlich, den Player wie unten beschrieben prüfen.
 
 Bei `not_found` nach einer Wiederherstellung ID und Aufnahme prüfen. Bei `delivery_disabled` die Audio-Einstellungen kontrollieren. Bei `capacity` aus der Audio-Auflösung den Ablauf bestehender Links abwarten. Eine Kapazitätswarnung aus dem Blatt betrifft belegte Warteplätze. Bei Fehlern oder unklarem Abruf den Zugriff aus dem Player-Netz einschließlich Firewall und TLS prüfen. Die Browser-Vorschau nutzt einen anderen Zugang. Eine Downloadbestätigung des Players fehlt. Auslieferungslinks nie in Objekte oder Protokolle kopieren.
 

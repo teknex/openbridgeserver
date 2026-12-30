@@ -86,9 +86,9 @@ async def diagnostics(db, owner, instance):
     from .storage import pending_effect
 
     result = instance.diagnostics() if instance else None
-    if instance and instance.admitting and not instance.blocked:
+    if instance and instance.admitting and not instance.pending:
         return result
-    player = instance._cfg.player_id if instance and instance.blocked else None
+    player = instance._cfg.player_id if instance and instance.pending else None
     effect = await pending_effect(db, owner, player)
     if effect:
         return {**(result or {"reason": "disabled"}), "pending": True, "pending_effect": effect}

@@ -158,6 +158,11 @@ class SonosAdapter(AdapterBase):
         if expected != data_type:
             raise ValueError(f"SONOS requires {expected}")
 
+    @property
+    def pending(self):
+        active = self.audio.active
+        return self.blocked or bool(active and active.overdue)
+
     def reason(self):
         if self.dependency:
             return self.dependency
@@ -165,7 +170,7 @@ class SonosAdapter(AdapterBase):
             return "unreachable"
         if self._cfg.playback == "read":
             return "disabled"
-        if self.blocked:
+        if self.pending:
             return "recovery"
         if not self.admitting:
             return "bindings"
@@ -188,14 +193,14 @@ class SonosAdapter(AdapterBase):
             "session": self.audio.session,
             "ready": reason == "ready",
             "reason": reason,
-            "pending": self.blocked,
+            "pending": self.pending,
             "active": list(active.key) if active else None,
         }
 
     def diagnostics(self):
         return {
             "reason": self.reason(),
-            "pending": self.blocked,
+            "pending": self.pending,
             "last_poll": self.last_poll,
             "last_change": self.last_change,
             "last_result": self.last_result,
@@ -211,12 +216,8 @@ class SonosAdapter(AdapterBase):
         self.blocked = True
         self.confirmation = uuid.uuid4().hex
 
-    async def publish_audio(self, result):
+    async def notify_audio(self, result):
         self.last_result = result
-        try:
-            await storage.outcome(self.owner, result)
-        except Exception:  # noqa: BLE001
-            self.block()
         for b in self._bindings:
             if b.config["metric"] == "audio_status":
                 await self._publish_metric(b, payload=json.dumps(result))

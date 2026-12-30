@@ -33,7 +33,7 @@ Upload an MP3 in [Settings → Audio](../settings/audio#settings-audio). Copy it
 
 Use a dedicated internal STRING input, external writes off. Wire Read Object **value → value** and **changed → trigger** to Write Object on `audio_request`. Disable both change filters. Only feed already validated, complete requests from a trusted live sender. The changed pulse alone cannot establish quality or freshness. Never regenerate a deadline on a timer, save or reconnect.
 
-After completion press again with order 2 and its own deadline. Redelivery repeats the original bytes. To cancel 2, send the following to `audio_cancel`. To close A change `op` to `close` and remove `order`. An early cancellation protects only that order. Close blocks all later A requests. Start B with order 1. After 15 seconds idle use a fresh episode.
+After completion press again with order 2 and its own deadline. Redelivery repeats the original bytes. To cancel 2, send the following to `audio_cancel`. To close A change `op` to `close` and remove `order`. An early cancellation protects only that order. Close blocks all later A requests. Start B with order 1. After 15 seconds idle use a fresh episode. A repeat must start before idle expiry, even while a full session drains. OBS checks the five-second maximum on receipt. Time spent waiting for storage counts against the original start deadline.
 
 ```json
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
@@ -52,6 +52,8 @@ A missing reply may mean the player already loaded the recording. Never retry au
 ## Evidence and recovery {#sonos-recovery}
 
 A write submits a request. `received` confirms adapter receipt, `accepted` the player reply and `active` an activity event. `done_without_active` means completion without observed activity. Neither `done` nor acceptance proves audibility. `cancel_requested` and `cancel_accepted` do not prove silence. Look for `dismissed`. Equal or lower priorities are busy. Higher priorities must wait for confirmed cessation. Expired, cancelled or superseded requests stay skipped.
+
+If storage is busy, OBS can still cancel an identified clip. An `unknown` result with reason `storage` means cleanup is still unresolved. Wait for the matching outcome and check readiness before sending anything new. If recovery remains required, check the player as described below.
 
 For `not_found`, verify the ID and recording after restore. For `delivery_disabled` check Audio settings. For `capacity` from the Audio resolver, wait for existing links to expire. A sheet capacity warning concerns occupied receipt slots. For errors or unknown delivery, check access from the player's LAN, including firewall and TLS. Browser preview uses a different route. No player download acknowledgement is available. Never paste delivery links into objects or logs.
 

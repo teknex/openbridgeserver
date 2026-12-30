@@ -32,6 +32,7 @@ class Job:
     task: asyncio.Task | None = None
     finish: str | None = None
     pending: bool = False
+    overdue: bool = False
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -80,6 +81,8 @@ class Announcements:
         return task
 
     async def submit(self, binding, value):
+        received = monotonic()
+        received_at = now()
         try:
             item = parse(value, binding.config["metric"] == "audio_request")
         except (ValueError, RecursionError):
@@ -87,32 +90,52 @@ class Announcements:
             return
         # Allocation can wait on SQLite while an earlier worker is free to send.
         # Inhibit matching jobs synchronously, before waiting to commit the control.
-        if not isinstance(item, Play) and item.session == self.session and self is self.adapter.audio:
+        if isinstance(item, Play):
+            pending_at_receipt = self.adapter.pending
+            remaining = (item.deadline - received_at).total_seconds()
+            until = received + remaining if 0 < remaining <= 5 else received
+        elif item.session == self.session and self is self.adapter.audio:
             for job in (self.active, self.replacement, self.allocating):
                 if job and job.matches(item):
+                    first = job.request.cancel_by is None
                     job.request.disarm()
+                    if first and job.request.sent:
+                        self.spawn(self.check_disarm(job))
         async with self.adapter._commands:
             if item.session != self.session or self.draining or self is not self.adapter.audio or not self.adapter.admitting:
                 result = status(item, "rejected", "session")
             elif isinstance(item, Play):
-                result = await self.admit(item, binding.id)
+                result = await self.admit(item, binding.id, until, pending_at_receipt)
             else:
                 result = await self.cancel(item)
             self.check_capacity()
         await self.emit(result)
 
+    async def check_disarm(self, job):
+        # Leave a little room for the reader to report its own timeout. A
+        # stalled writer must not hide uncertainty behind the same SQLite lock.
+        remaining = job.request.cancel_by + 0.05 - asyncio.get_running_loop().time()
+        done, _ = await asyncio.wait((job.task,), timeout=remaining)
+        if not done and self.active is job:
+            job.overdue = True
+            result = status(job.play, "unknown", "storage", job.number, job.finish)
+            self.latest[job.key] = result
+            await self.adapter.notify_audio(result)
+            await self.adapter.ready()
+
     def check_capacity(self):
         if self.full or self.allocating or len(self.closed) + len(self.cancelled) + len(self.seen) < LIMIT:
             return
         self.full = True
-        for timer in self.idle.values():
-            timer.cancel()
         self.spawn(self.rotate())
 
     async def rotate(self):
         # Capacity ends admission only. Existing plays and their scoped
         # controls retain the session until both workers have finished.
         await asyncio.gather(*(job.task for job in (self.active, self.replacement) if job))
+        # A repeat still in preflight must beat the previous idle deadline.
+        for timer in self.idle.values():
+            timer.cancel()
         if self is self.adapter.audio and not self.draining and self.adapter._task:
             self.adapter.audio = Announcements(self.adapter)
             await self.adapter.ready()
@@ -133,13 +156,15 @@ class Announcements:
             if job and job.matches(item):
                 matched = job
                 job.request.disarm()
-                if job.pending:
+                if job.pending and not job.overdue:
                     try:
                         await storage.effect(self.player, self.owner, job.number, "cancel_requested")
                     except Exception:  # noqa: BLE001
                         self.adapter.block()
                         return status(item, "unknown", "storage", job.number)
-        if matched:
+        if matched and not matched.stopped.is_set():
+            if matched.overdue:
+                return status(item, "unknown", "storage", matched.number)
             return status(item, "cancel_requested", number=matched.number)
         if closing:
             return status(item, "closed")
@@ -150,7 +175,7 @@ class Announcements:
             return status(item, previous["phase"], previous["reason"], previous["number"], previous["finish_by"])
         return status(item, "cancelled_before_load")
 
-    async def admit(self, item, binding):
+    async def admit(self, item, binding, until, pending_at_receipt):
         key = item.episode, item.order
         if key in self.seen:
             if self.seen[key] != item:
@@ -159,8 +184,6 @@ class Announcements:
         if self.full:
             return status(item, "rejected", "session_full")
         self.seen[key] = item
-        remaining = (item.deadline - now()).total_seconds()
-        until = monotonic() + remaining
         previous = self.high.get(item.episode, 0)
         # An early targeted cancel never announced a new stage.
         if key not in self.cancelled:
@@ -170,22 +193,18 @@ class Announcements:
             reason = "closed" if item.episode in self.closed else "cancelled"
         elif item.order <= previous:
             reason = "superseded"
-        elif not 0 < remaining <= 5:
+        elif monotonic() >= until or now() >= item.deadline:
             reason = "expired"
         elif item.volume > self.adapter._cfg.volume_limit:
             reason = "volume"
-        elif self.adapter.blocked:
+        elif pending_at_receipt or self.adapter.pending:
             reason = "recovery"
         elif self.replacement or self.active and item.priority <= self.active.play.priority:
             reason = "busy"
         if reason:
             self.latest[key] = status(item, "busy" if reason == "busy" else "skipped", reason)
         else:
-
-            async def progress(phase):
-                await self.report(job, phase)
-
-            job = Job(item, binding, None, ClipRequest(progress), until)
+            job = Job(item, binding, None, ClipRequest(), until)
             self.allocating = job
             try:
                 job.number = await storage.allocate(self.owner, item.model_dump_json())
@@ -204,14 +223,20 @@ class Announcements:
             job.task = self.spawn(self.run(job, old))
         return self.latest[key]
 
-    async def emit(self, result):
-        await self.adapter.publish_audio(result)
+    async def emit(self, result, *, finished=None):
+        # Retain ownership through the last write. The disarm deadline can
+        # still expose uncertainty while this waits, without reordering the
+        # durable outcome and normal feedback for concurrent requests.
+        try:
+            await storage.outcome(self.owner, result)
+        except Exception:  # noqa: BLE001
+            self.adapter.block()
+        finally:
+            if finished:
+                self.complete(finished)
+                self.latest[finished.key] = result
+        await self.adapter.notify_audio(result)
         await self.adapter.ready()
-
-    async def report(self, job, phase, reason=""):
-        result = status(job.play, phase, reason, job.number, job.finish)
-        self.latest[job.key] = result
-        await self.emit(result)
 
     def clear_idle(self, episode):
         timer = self.idle.pop(episode, None)
@@ -234,9 +259,10 @@ class Announcements:
         return self.refusal(job, media)
 
     def refusal(self, job, media):
-        if job.play.episode in self.closed:
+        timer = self.idle.get(job.play.episode)
+        if job.play.episode in self.closed or timer and timer.when() <= asyncio.get_running_loop().time():
             return "closed"
-        if self.adapter.blocked or self.draining or self is not self.adapter.audio or not self.adapter.admitting:
+        if self.adapter.pending or self.draining or self is not self.adapter.audio or not self.adapter.admitting:
             return "recovery"
         return job.refusal(media)
 
@@ -279,22 +305,37 @@ class Announcements:
                 self.clear_idle(item.episode)
                 return None
 
-            async def record(phase, clip):
-                await storage.effect(self.player, self.owner, job.number, phase, clip)
+            # The durable loading reservation already fences this player. Keep
+            # the single socket reader independent of later SQLite writes. At
+            # most four updates (ID, ACTIVE, cancel, reply) run in frame order.
+            ordered = asyncio.Lock()
+
+            async def progress(phase, clip):
+                async with ordered:
+                    if clip:
+                        await storage.effect(self.player, self.owner, job.number, "owned" if phase == "accepted" else phase, clip)
+                    if phase != "cancelling" and not job.overdue:
+                        update = status(job.play, phase, number=job.number, finish=job.finish)
+                        self.latest[job.key] = update
+                        await self.emit(update)
+
+            def record(phase, clip=None):
+                updates.create_task(progress(phase, clip))
 
             timeout = media.duration + 5
             job.finish = (item.deadline + timedelta(seconds=timeout)).isoformat()
-            return await job.request.play(
-                client,
-                self.player,
-                media.url,
-                item.volume,
-                before_load=before_load,
-                final_check=final_check,
-                record=record,
-                timeout=timeout,
-                finish_at=asyncio.get_running_loop().time() + job.until - monotonic() + timeout,
-            )
+            async with asyncio.TaskGroup() as updates:
+                return await job.request.play(
+                    client,
+                    self.player,
+                    media.url,
+                    item.volume,
+                    before_load=before_load,
+                    final_check=final_check,
+                    record=record,
+                    timeout=timeout,
+                    finish_at=asyncio.get_running_loop().time() + job.until - monotonic() + timeout,
+                )
 
     async def run(self, job, old):
         result = None
@@ -318,22 +359,23 @@ class Announcements:
             except Exception:  # noqa: BLE001
                 self.adapter.block()
                 result = "storage"
-            if self.active is job:
-                self.active = None
-            if self.replacement is job:
-                self.replacement = None
-            job.stopped.set()
-            if job.request.sent and job.play.episode not in self.closed and not self.draining and not self.full:
-                self.clear_idle(job.play.episode)
-                self.idle[job.play.episode] = asyncio.get_running_loop().call_later(IDLE, self.expire, job.play.episode)
             if unknown:
-                await self.report(job, "unknown", result)
+                phase, reason = "unknown", result
             elif result in ("done", "done_without_active", "dismissed", "interrupted", "rejected", "cancelled_before_load"):
-                await self.report(job, result)
-            elif result in ("error", "storage"):
-                await self.report(job, "failed", result)
+                phase, reason = result, ""
             else:
-                await self.report(job, "skipped", result)
+                phase, reason = ("failed" if result in ("error", "storage") else "skipped"), result
+            await self.emit(status(job.play, phase, reason, job.number, job.finish), finished=job)
+
+    def complete(self, job):
+        if self.active is job:
+            self.active = None
+        if self.replacement is job:
+            self.replacement = None
+        job.stopped.set()
+        if job.request.sent and job.play.episode not in self.closed and not self.draining and not self.full:
+            self.clear_idle(job.play.episode)
+            self.idle[job.play.episode] = asyncio.get_running_loop().call_later(IDLE, self.expire, job.play.episode)
 
     def inhibit(self):
         self.draining = True
