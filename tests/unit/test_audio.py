@@ -189,6 +189,22 @@ async def test_live_delivery_and_restart(api):
     assert (await api.get(link.url)).status_code == 404
 
 
+@pytest.mark.parametrize("url", ["http://obs/" + "ä" * 400, "http://192。168。010。1"], ids=["encoded-length", "unicode-octal-ip"])
+async def test_url_normalization_preserves_target_and_saved_delivery(api, url):
+    initial = LAN | {"base_url": "http://tür.lan:8090/gerät/"}
+    saved = (await api.put(DELIVERY, json=initial)).json()
+    assert saved["base_url"] == "http://xn--tr-xka.lan:8090/ger%C3%A4t"
+    assert saved["source"] == "admin"
+    media_id = (await upload(api)).json()["media_id"]
+    link = await audio.resolve(media_id, "player")
+    result = await api.put(DELIVERY, json=LAN | {"base_url": url})
+    assert result.status_code == 400
+    assert result.json()["detail"] == "invalidUrl"
+    assert (await api.get(DELIVERY)).json() == saved
+    # Simulate the proxy stripping its external path prefix.
+    assert (await api.get(link.url.removeprefix(saved["base_url"]))).content == CLIP
+
+
 async def test_invalid_delivery_and_failed_save_keep_settings_and_links(api, monkeypatch):
     assert (await api.put(DELIVERY, json=LAN)).status_code == 200
     before = (await api.get(DELIVERY)).json()

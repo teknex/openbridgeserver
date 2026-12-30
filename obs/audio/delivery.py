@@ -25,11 +25,14 @@ def _base_url(raw: str) -> str:
         raise ValueError
     if not url.host.startswith("["):
         # Do not turn abbreviated or octal IPv4 input into a different target.
-        if parts.hostname.isascii() and parts.hostname != url.host:
+        if parts.hostname != url.host and (parts.hostname.isascii() or re.fullmatch(r"[0-9.]+", url.host)):
             raise ValueError
         if len(url.host) > 254 or not all(_HOST_LABEL.fullmatch(label) for label in url.host.removesuffix(".").split(".")):
             raise ValueError
-    return str(url).rstrip("/")
+    # Percent-encoding can exceed HttpUrl's length limit on the next read.
+    canonical = str(url).rstrip("/")
+    HttpUrl(canonical)
+    return canonical
 
 
 class DeliverySettings(BaseModel):
