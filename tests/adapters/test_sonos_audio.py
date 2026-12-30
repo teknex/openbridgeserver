@@ -54,9 +54,7 @@ async def catalogue_rig(player, monkeypatch, tmp_path):
     db = database.Database(str(tmp_path / "audio.db"))
     await db.connect()
     monkeypatch.setattr(database, "_db", db)
-    monkeypatch.setattr(
-        audio, "get_settings", lambda: SimpleNamespace(audio=config.AudioSettings(base_url="http://127.0.0.1:8080", allowed_networks=["127.0.0.0/8"]))
-    )
+    monkeypatch.setattr(config.get_settings(), "audio", config.AudioSettings(base_url="http://127.0.0.1:8080", allowed_networks=["127.0.0.0/8"]))
     data = (b"\xff\xfb\x94\xc0" + bytes(380)) * 50
     async with db.transaction():
         media = (await audio.add(db, "Chime", data))["media_id"]
@@ -435,9 +433,10 @@ async def test_simultaneous_recordings_and_no_delivery_fallback(rig, monkeypatch
     monkeypatch.setattr(audio, "MAX_LINKS", 2)
     await r.send(r.request(4))
     await until(lambda: r.saved[-1]["reason"] == "capacity")
-    monkeypatch.setattr(audio, "get_settings", lambda: SimpleNamespace(audio=config.AudioSettings()))
+    monkeypatch.setattr(config.get_settings(), "audio", config.AudioSettings())
     await r.send(r.request(5))
     await until(lambda: r.saved[-1]["reason"] == "delivery_disabled")
+    assert r.saved[-1]["phase"] == "skipped" and r.saved[-1]["order"] == 5
     assert r.player.calls.count("loadAudioClip") == 2
 
 
