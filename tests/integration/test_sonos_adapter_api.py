@@ -16,6 +16,10 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def api(client, auth_headers):
+    return _api(client, auth_headers)
+
+
+def _api(client, auth_headers):
     async def request(method, path, body=None, status=200):
         result = await client.request(method, f"/api/v1/{path}", headers=auth_headers, json=body)
         assert result.status_code == status, result.text
@@ -302,7 +306,7 @@ async def test_catalogue_sheet(api, player, monkeypatch):
 
 
 def _receipt_graph(trigger, reply, alarm):
-    """Two independent waits. An episode has two slots with distinct, immutable keys."""
+    """Two fixed slots for one episode. Labels do not preserve session identity."""
 
     from tests.unit.conftest import edge, node
 
@@ -331,7 +335,8 @@ def _receipt_graph(trigger, reply, alarm):
                         "script": f"x=inputs['in1']\ny=inputs['in2']\nresult=bool(inputs['in3'] and x and y and y['op']=='play' and y['order']=={order} and y['session']==x['session'] and y['episode']==x['episode'])"
                     },
                 ),
-                node(timer, "countdown", {"restart_policy": "ignore", "persist_state": False}),
+                # Ignore repeated starts, retain Countdown's normal persistence and resume behaviour.
+                node(timer, "countdown", {"restart_policy": "ignore"}),
                 node(label, "const_value", {"data_type": "string", "value": "Studio A/" + order}),
                 node(output, "datapoint_write", {"datapoint_id": alarm}),
             ]
@@ -355,8 +360,19 @@ def _receipt_graph(trigger, reply, alarm):
     return {"nodes": nodes, "edges": edges}
 
 
-async def test_two_receipt_waits(api):
+def _receipt_targets(graph):
+    from obs.logic.manager import get_logic_manager
+
+    states = get_logic_manager()._countdowns.get(graph, {})
+    return {key: state.target for key, state in states.items() if state.active}
+
+
+@pytest.mark.parametrize("missing", [1, 2])
+async def test_two_receipt_waits(api, missing):
+    """A later matching acceptance counts even when the initial receipt was lost."""
     import json
+    import logging
+    from time import monotonic
 
     points = []
     graph = None
@@ -364,7 +380,7 @@ async def test_two_receipt_waits(api):
 
     async def capture(event):
         if str(event.datapoint_id) == points[-1]:
-            alarms.append(event.value)
+            alarms.append((event.value, monotonic()))
 
     bus = get_event_bus()
     try:
@@ -378,17 +394,35 @@ async def test_two_receipt_waits(api):
         assert (await api("GET", f"logic/graphs/{graph}/run-preflight"))["allowed"]
 
         async def event(index, order, op="play", episode="A"):
-            value = json.dumps({"session": "S", "episode": episode, "order": order, "op": op})
+            payload = {"session": "S", "episode": episode, "order": order, "op": op}
+            if index == 1:
+                payload["phase"] = "accepted"
+            value = json.dumps(payload)
             await api("POST", "datapoints/" + points[index] + "/value", {"value": value}, 204)
 
-        await event(0, 1)
-        await asyncio.sleep(0.1)
-        await event(0, 2)
-        await event(1, 1, "cancel")
-        await event(1, 1, episode="B")
+        starts, deadlines = {}, {}
+        for order in (1, 2):
+            starts[order] = monotonic()
+            await event(0, order)
+            deadlines[order] = _receipt_targets(graph)[f"wait{order}"]
+            assert starts[order] + 1 <= deadlines[order] <= monotonic() + 1
+        assert deadlines[1] < deadlines[2]
+        await event(1, missing, "cancel")
+        await event(1, missing, episode="B")
+        await event(1, 2 if missing == 1 else 1)
+        deadline = deadlines[missing]
+        assert _receipt_targets(graph) == {f"wait{missing}": deadline}
+
+        # The receipt budget is one second. Allow the scheduler to publish later.
+        await until(lambda: alarms)
+        label, warned = alarms[0]
+        assert label == f"Studio A/{missing}" and warned >= deadline
+        logging.getLogger(__name__).info(
+            "Receipt warning %.1f ms from submission, %.1f ms past deadline", (warned - starts[missing]) * 1000, (warned - deadline) * 1000
+        )
+        await event(1, 1)
         await event(1, 2)
-        await asyncio.sleep(1.6)
-        assert alarms == ["Studio A/1"]
+        assert not _receipt_targets(graph) and len(alarms) == 1
     finally:
         bus.unsubscribe(DataValueEvent, capture)
         if graph:

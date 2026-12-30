@@ -1,6 +1,7 @@
 """An isolated player serving real SoCo SOAP requests and sonos-websocket frames."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
@@ -123,6 +124,12 @@ class Player:
 
 @pytest_asyncio.fixture(name="player", loop_scope="function")
 async def synthetic_player(monkeypatch):
+    async with loopback_player(monkeypatch) as device:
+        yield device
+
+
+@asynccontextmanager
+async def loopback_player(monkeypatch):
     """Route only the two documented fixed ports to an ephemeral loopback site."""
     device = Player()
     app = web.Application()
