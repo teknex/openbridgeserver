@@ -41,28 +41,24 @@ After completion press again with order 2 and its own deadline. Redelivery repea
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
-For a two-press sheet monitor, read the sender input and `audio_status` with separate Read Objects. Feed each value to a JSON Extractor with path `.`. Use two Countdowns with a constant 1 on seconds, restart policy **ignore**, persistence off. For each slot N (1, 2), wire a Python Script result to Start. Connect the extracted request and sender changed pulse to inputs 1 and 2. Replace N with the slot number.
+### Track overlapping receipts
 
-```python
-x = inputs["in1"]
-result = bool(inputs["in2"] and x and x["order"] == N)
-```
+Use a separate sheet per player. A trusted source assigns a fresh episode token on Start and a strictly increasing serial to every deliberate input, including cancel and close. Preserve the serial, session, original UTC time and content on redelivery. The example uses a single ordered source whose serial survives restarts. Two identical button values alone cannot distinguish a new press from a duplicate.
 
-For Stop, connect the extracted request, extracted reply and reply changed pulse to inputs 1–3. Use a separate script per slot.
+The tested sheet in `tests/sonos_sheet.py` uses the following wiring **instead of the direct write above**. Never connect both paths.
 
-```python
-x = inputs["in1"]
-y = inputs["in2"]
-result = bool(inputs["in3"] and x and y and y["op"] == "play" and y["order"] == N and y["session"] == x["session"] and y["episode"] == x["episode"])
-```
+1. Read the internal trigger, `audio_ready` and `audio_status` separately. Feed each value to a JSON Extractor with path `.`. Only the trigger's **changed** pulse may issue work. A Python Script checks the session and uses Memory to ignore previously consumed serials. Start assigns order 1. A repeat advances the order in the same episode. The latest permitted start is two seconds after the original press. A new session requires a new Start.
+2. Reserve one of two free slots before writing. Use a Countdown and two Memory blocks per slot. One holds the key, the other tracks **running**. Store player ID, session, episode, order and operation together. Use a null order for a close in the stored key only. If both slots are occupied, report `capacity` with the key and send nothing. This also applies to controls. Check the player immediately if a stop could not be sent.
+3. Wire the reservation pulse to **Start**, set **seconds** to 1 and select **ignore** for repeated starts. Keep persistence enabled for all three blocks and **resume** on server restart. Wire **Stop** to a fresh status matching the stored key. A refusal is a receipt. An acceptance for B/1 cannot release A/1.
+4. Wire **finished** to a warning using that slot's stored key. Reset both Memory blocks on **finished** or **aborted**. If the timer survives an edit but its key is lost, report the player and slot as `interrupted`. Report each missing receipt once. A missing reply can also mean a lost acknowledgement after a load. Never resend automatically.
 
-Wire each finished pulse to trigger a Write Object with constant text **Studio A/1** or **Studio A/2**. Keep one episode until both waits finish. A missing receipt raises one warning even if the second succeeds. Never retry automatically. Check the last result after restart, which clears these waits.
+A compatible save and a clean restart preserve outstanding waits. An overdue wait warns on recovery. Warning delivery may follow the one-second deadline. After a crash or loss of sheet state, check the adapter's last result and pending cleanup before starting again. This example assumes validated inputs and does not establish the freshness of a raw device signal.
 
 ## Evidence and recovery {#sonos-recovery}
 
 A write submits a request. `received` confirms adapter receipt, `accepted` the player reply and `active` an activity event. `done_without_active` means completion without observed activity. Neither `done` nor acceptance proves audibility. `cancel_requested` and `cancel_accepted` do not prove silence. Look for `dismissed`. Equal or lower priorities are busy. Higher priorities must wait for confirmed cessation. Expired, cancelled or superseded requests stay skipped.
 
-For `not_found`, verify the ID and recording after restore. For `delivery_disabled` check Audio settings. For `capacity` wait for existing links to expire. For errors or unknown delivery, check access from the player's LAN, including firewall and TLS. Browser preview uses a different route. No player download acknowledgement is available. Never paste delivery links into objects or logs.
+For `not_found`, verify the ID and recording after restore. For `delivery_disabled` check Audio settings. For `capacity` from the Audio resolver, wait for existing links to expire. A sheet capacity warning concerns occupied receipt slots. For errors or unknown delivery, check access from the player's LAN, including firewall and TLS. Browser preview uses a different route. No player download acknowledgement is available. Never paste delivery links into objects or logs.
 
 Before disabling or changing bindings, stop the sender and close the episode. On lost replies, shutdown or a pending effect, inspect the player and manually stop remaining audio. Verify identity and state, then use the administrator recovery action on the instance. It rechecks the player and releases stale ownership without playback. Refresh after a conflict. Restart invalidates the session and never repeats a command.
 

@@ -10,6 +10,7 @@ from obs.adapters.registry import get_instance_by_id
 from obs.core.event_bus import DataValueEvent, get_event_bus
 from tests.integration.conftest import assert_datapoint_shape, assert_value_out_shape
 from tests.sonos_player import CLIP_CONFIG, CONFIG, OTHER, PLAYER, AudioPlayer, snapshot, synthetic_player, until  # noqa: F401
+from tests.sonos_sheet import receipt_graph as _receipt_graph
 
 pytestmark = pytest.mark.integration
 
@@ -305,61 +306,6 @@ async def test_catalogue_sheet(api, player, monkeypatch):
         audio.clear_links()
 
 
-def _receipt_graph(trigger, reply, alarm):
-    """Two fixed slots for one episode. Labels do not preserve session identity."""
-
-    from tests.unit.conftest import edge, node
-
-    nodes = [
-        node("send", "datapoint_read", {"datapoint_id": trigger}),
-        node("reply", "datapoint_read", {"datapoint_id": reply}),
-        node("seconds", "const_value", {"data_type": "number", "value": "1"}),
-    ]
-    edges = []
-    for src in ("send", "reply"):
-        nodes.append(node(src + "Json", "json_extractor", {"json_path": "."}))
-        edges.append(edge(src, src + "Json", "value", "data"))
-    for order in ("1", "2"):
-        start = "start" + order
-        stop = "stop" + order
-        timer = "wait" + order
-        output = "missing" + order
-        label = "label" + order
-        nodes.extend(
-            [
-                node(start, "python_script", {"script": f"x=inputs['in1']\nresult=bool(inputs['in2'] and x and x['order']=={order})"}),
-                node(
-                    stop,
-                    "python_script",
-                    {
-                        "script": f"x=inputs['in1']\ny=inputs['in2']\nresult=bool(inputs['in3'] and x and y and y['op']=='play' and y['order']=={order} and y['session']==x['session'] and y['episode']==x['episode'])"
-                    },
-                ),
-                # Ignore repeated starts, retain Countdown's normal persistence and resume behaviour.
-                node(timer, "countdown", {"restart_policy": "ignore"}),
-                node(label, "const_value", {"data_type": "string", "value": "Studio A/" + order}),
-                node(output, "datapoint_write", {"datapoint_id": alarm}),
-            ]
-        )
-        edges.extend(
-            [
-                edge("sendJson", start, "value", "in1"),
-                edge("send", start, "changed", "in2"),
-                edge(start, timer, "result", "start"),
-                edge("seconds", timer, "value", "seconds"),
-                edge("sendJson", stop, "value", "in1"),
-                edge("replyJson", stop, "value", "in2"),
-                edge("reply", stop, "changed", "in3"),
-                edge(stop, timer, "result", "stop"),
-                edge(timer, output, "finished", "trigger"),
-                edge(label, output, "value", "value"),
-            ]
-        )
-    for i, n in enumerate(nodes):
-        n["position"] = {"x": (i % 5) * 300, "y": (i // 5) * 220}
-    return {"nodes": nodes, "edges": edges}
-
-
 def _receipt_targets(graph):
     from obs.logic.manager import get_logic_manager
 
@@ -416,7 +362,7 @@ async def test_two_receipt_waits(api, missing):
         # The receipt budget is one second. Allow the scheduler to publish later.
         await until(lambda: alarms)
         label, warned = alarms[0]
-        assert label == f"Studio A/{missing}" and warned >= deadline
+        assert json.loads(label) == {"player": PLAYER, "episode": "A", "order": missing, "op": "play", "session": "S"} and warned >= deadline
         logging.getLogger(__name__).info(
             "Receipt warning %.1f ms from submission, %.1f ms past deadline", (warned - starts[missing]) * 1000, (warned - deadline) * 1000
         )

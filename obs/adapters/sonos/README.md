@@ -55,7 +55,34 @@ Use dedicated STRING DEST `audio_request` and `audio_cancel` objects and
 STRING SOURCE `audio_ready` and `audio_status`. Admin reads the binding schema's
 metrics to display the type, direction and prerequisite for all thirteen metrics.
 Use the [integrated example](../../../help/en/adapters/sonos.md#sonos-example)
-for two requests, targeted cancellation and separate receipt timers.
+for overlapping requests, targeted cancellation and separate receipt timers.
+
+[The saved sheet](../../../tests/sonos_sheet.py) is an executable example with
+standard blocks. Pass UUIDs of the trigger, status and warning STRING objects
+to `receipt_graph`, the expected player ID as `player` and a map of
+`audio_request`, `audio_cancel` and `audio_ready` UUIDs as `outputs`. Omitting
+`outputs` builds a passive watcher for an already scoped, deduplicated stream.
+Use just one path per player.
+
+The synthetic source stamps each input once. It persists an increasing serial
+per player across sessions. Start chooses an unused episode token and records
+the first press serial in `first`. Repeats keep that value. `Press.trigger()`
+normalises the original timestamp to UTC for the restricted script, including
+the next calendar date for rollover. A control carries the exact validated
+Cancel or Close fields plus its source serial. The sheet consumes each serial
+once, increments the active episode's order and constructs the wire request.
+Only the current episode accepts more presses. Older waits and targeted
+controls retain their own scope. New Start tokens and serials come from the
+trusted caller. Raw signal validation, concurrent issuers and abrupt failure
+of caller storage are outside the example.
+
+Each pending operation owns one of two persisted slots until a matching
+status or expiry. A Memory block holds the key. A second tracks the
+Countdown's running output so a lost key still leaves a reserved slot
+and an `interrupted` warning at expiry. The dedicated status object identifies
+the player. A timeout emits its original key, including the operation. A
+full sheet refuses further work with a keyed `capacity` warning, even for
+controls. Never interpret this as a successful stop or queue it for retry.
 
 One issuer freezes session, episode, order, UTC deadline, priority (0–255),
 recording ID and integer volume. Use version 1 JSON up to 2048 UTF-8 bytes.
@@ -156,7 +183,7 @@ Run from the checkout root with the development dependencies installed.
 
 ```sh
 tools/with-venv pytest tests/adapters/test_sonos*.py tests/contracts/test_soco_contract.py tests/contracts/test_sonos_websocket_contract.py --cov=obs.adapters.sonos --cov-branch --cov-report=term-missing
-tools/with-venv pytest tests/integration/test_sonos_adapter_api.py
+tools/with-venv pytest tests/integration/test_sonos*.py
 ```
 
 Run with both clients. The released client skips playback cases and must

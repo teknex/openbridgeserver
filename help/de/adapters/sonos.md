@@ -41,28 +41,24 @@ Nach Abschluss erneut mit Nummer 2 und eigener Frist auslösen. Bei erneuter Zus
 {"v":1,"session":"0123456789abcdef0123456789abcdef","episode":"A","order":2,"op":"cancel"}
 ```
 
-Für zwei Tastendrücke den Sendereingang und `audio_status` getrennt lesen. Jeden Wert an einen JSON-Extraktor mit Pfad `.` anschließen. Zwei Countdowns mit Festwert 1 an Sekunden, Neustartregel **ignore** und ohne Speicherung einsetzen. Für jede Nummer N (1, 2) das Ergebnis eines Python-Skripts mit Start verbinden. Extrahierten Auftrag und Geändert-Impuls des Senders an Eingang 1 und 2 legen. N durch die jeweilige Nummer ersetzen.
+### Überlappende Rückmeldungen überwachen
 
-```python
-x = inputs["in1"]
-result = bool(inputs["in2"] and x and x["order"] == N)
-```
+Je Player ein eigenes Blatt verwenden. Eine vertrauenswürdige Quelle vergibt bei Start eine neue Folgenkennung und bei jeder bewussten Eingabe eine fortlaufende Nummer, auch für Abbruch und Schließen. Bei erneuter Zustellung bleiben Nummer, Sitzung, ursprüngliche UTC-Zeit und Inhalt unverändert. Das Beispiel setzt eine einzige Quelle mit geordneter Zustellung und neustartfester Nummerierung voraus. Zwei gleiche Tasterwerte allein lassen keinen Rückschluss auf eine erneute Betätigung zu.
 
-Für Stopp den extrahierten Auftrag, die extrahierte Antwort und deren Geändert-Impuls an Eingänge 1–3 eines weiteren Skripts je Nummer legen.
+Das getestete Blatt in `tests/sonos_sheet.py` verwendet die folgende Schaltung **anstelle der direkten Verbindung oben**. Nie beide Schreibwege anschließen.
 
-```python
-x = inputs["in1"]
-y = inputs["in2"]
-result = bool(inputs["in3"] and x and y and y["op"] == "play" and y["order"] == N and y["session"] == x["session"] and y["episode"] == x["episode"])
-```
+1. Internen Auslöser, `audio_ready` und `audio_status` getrennt lesen. Jeden Wert an einen JSON-Extraktor mit Pfad `.` anschließen. Nur der **Geändert**-Impuls des Auslösers darf einen Auftrag erzeugen. Ein Python-Skript prüft die Sitzung und erkennt mit einem Speicher bereits verbrauchte Eingaben. Start vergibt innerhalb der Folge die Auftragsnummer 1. Jede weitere Betätigung erhöht sie. Die Startfrist endet zwei Sekunden nach der ursprünglichen Betätigung. Nach einem Sitzungswechsel ist ein neuer Start erforderlich.
+2. Vor dem Schreiben einen von zwei Plätzen reservieren. Je Platz einen Countdown und zwei Speicher verwenden. Einer hält den Schlüssel, der andere merkt sich den Ausgang **Läuft**. Player-ID, Sitzung, Folge, Auftragsnummer und Vorgang zusammen speichern. Beim Schließen nur im gespeicherten Schlüssel die Auftragsnummer auf `null` setzen. Sind beide Plätze belegt, `capacity` mit Schlüssel melden und nichts senden. Das gilt auch für Steuerbefehle. Den Player sofort prüfen, falls ein Stopp nicht gesendet werden konnte.
+3. Reservierungsimpuls mit **Start** verbinden, **Sekunden** auf 1 setzen und für erneuten Start **ignore** wählen. Speicherung bei allen drei Bausteinen aktiviert lassen und beim Serverneustart **resume** verwenden. **Stopp** nur bei einer neuen Rückmeldung mit passendem Schlüssel auslösen. Auch eine Ablehnung bestätigt den Eingang. Eine Annahme für B/1 gibt den Platz von A/1 nicht frei.
+4. Beim **Ablauf** mit dem gespeicherten Schlüssel des Platzes warnen. Bei **Ablauf** oder **Abbruch** beide Speicher zurücksetzen. Bleibt bei einer Änderung nur der Timer erhalten, den Player und Platz mit `interrupted` melden. Jede fehlende Antwort einmal melden. Auch nach erfolgreichem Laden kann die Rückmeldung verloren gehen. Nie automatisch erneut senden.
 
-Jeder Ablaufimpuls löst **Objekt schreiben** mit Festwert **Studio A/1** bzw. **Studio A/2** aus. Erst nach beiden Wartezeiten die Folge wechseln. Fehlt die erste Antwort, erscheint genau eine Warnung, auch wenn die zweite eintrifft. Nie automatisch wiederholen. Ein Neustart löscht die Wartezeiten. Dann das letzte Ergebnis prüfen.
+Kompatibles Speichern und ein geordneter Neustart erhalten offene Wartezeiten. Bei überschrittener Frist erfolgt die Warnung beim Wiederanlauf. Die Zustellung kann nach der Ein-Sekunden-Frist erfolgen. Nach Absturz oder Verlust des Blattzustands vor dem nächsten Start das letzte Adapterergebnis und ausstehende Bereinigungen prüfen. Das Beispiel setzt geprüfte Eingaben voraus. Die Aktualität eines rohen Gerätesignals bleibt ungeklärt.
 
 ## Auswertung und Wiederherstellung {#sonos-recovery}
 
 Schreiben übergibt den Auftrag. `received` bestätigt den Eingang beim Adapter, `accepted` die Player-Antwort und `active` eine Aktivitätsmeldung. `done_without_active` bedeutet Abschluss ohne beobachtete Aktivität. Weder `done` noch eine Annahme beweist Hörbarkeit. Nach `cancel_requested` oder `cancel_accepted` auf `dismissed` achten. Gleiche oder niedrigere Prioritäten erhalten busy. Höhere warten auf das bestätigte Ende. Abgelaufene, abgebrochene oder überholte Aufträge bleiben gesperrt.
 
-Bei `not_found` nach einer Wiederherstellung ID und Aufnahme prüfen. Bei `delivery_disabled` die Audio-Einstellungen kontrollieren. Bei `capacity` den Ablauf bestehender Links abwarten. Bei Fehlern oder unklarem Abruf den Zugriff aus dem Player-Netz einschließlich Firewall und TLS prüfen. Die Browser-Vorschau nutzt einen anderen Zugang. Eine Downloadbestätigung des Players fehlt. Auslieferungslinks nie in Objekte oder Protokolle kopieren.
+Bei `not_found` nach einer Wiederherstellung ID und Aufnahme prüfen. Bei `delivery_disabled` die Audio-Einstellungen kontrollieren. Bei `capacity` aus der Audio-Auflösung den Ablauf bestehender Links abwarten. Eine Kapazitätswarnung aus dem Blatt betrifft belegte Warteplätze. Bei Fehlern oder unklarem Abruf den Zugriff aus dem Player-Netz einschließlich Firewall und TLS prüfen. Die Browser-Vorschau nutzt einen anderen Zugang. Eine Downloadbestätigung des Players fehlt. Auslieferungslinks nie in Objekte oder Protokolle kopieren.
 
 Vor Deaktivierung oder Änderung der Bindungen Sender anhalten und Folge schließen. Bei verlorener Antwort, Abschaltung oder unklarer Wirkung den Player prüfen und verbleibenden Ton manuell stoppen. Nach Prüfung von ID und Zustand als Administrator die Sperre in der Instanz aufheben. OBS prüft erneut und gibt die Steuerung ohne Wiedergabe frei. Bei Konflikten neu laden. Ein Neustart entwertet die Sitzung und wiederholt keinen Auftrag.
 
