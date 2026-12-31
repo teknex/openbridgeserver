@@ -262,7 +262,8 @@ class Announcements:
     async def eligible(self, job, media, *, initial=False):
         if refusal := job.refusal(media):
             return refusal
-        state = await self.adapter.initial_state() if initial else await self.adapter._read()
+        with self.adapter.player_check(job.number):
+            state = await self.adapter.initial_state() if initial else await self.adapter._read()
         if state["mute"]:
             return self.adapter.refuse(job.number, "muted")
         if state["group_members"] != self.player:
@@ -284,7 +285,7 @@ class Announcements:
             if refusal := await self.eligible(job, media, initial=True):
                 return refusal
             if old:
-                async with self.adapter._client() as (_, capability):
+                async with self.adapter._client(job.number) as (_, capability):
                     if capability != "supported":
                         return self.adapter.refuse(job.number, capability)
                 if refusal := await self.eligible(job, media):
@@ -295,7 +296,7 @@ class Announcements:
                     return refusal
                 self.active = job
                 self.replacement = None
-        async with self.adapter._client() as (client, capability):
+        async with self.adapter._client(job.number) as (client, capability):
             if capability != "supported":
                 return self.adapter.refuse(job.number, "capability_" + capability)
 

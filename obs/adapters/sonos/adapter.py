@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 import xml.etree.ElementTree as ET
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from ipaddress import IPv4Address
 from time import monotonic
 from typing import Any, Literal
@@ -234,6 +234,17 @@ class SonosAdapter(AdapterBase):
         self._refusal = (number, "unknown" if reason == "unavailable" else reason.removeprefix("capability_"))
         return reason
 
+    @contextmanager
+    def player_check(self, number):
+        # A command deadline cancels the check. Only a timeout raised by
+        # the check itself is evidence against the last healthy poll.
+        try:
+            yield
+        except TimeoutError:
+            if number is not None:
+                self.refuse(number, "unavailable")
+            raise
+
     async def ready(self):
         for b in self._bindings:
             if b.config["metric"] == "audio_ready":
@@ -358,12 +369,12 @@ class SonosAdapter(AdapterBase):
         await self.audio.submit(binding, value)
 
     @asynccontextmanager
-    async def _client(self):
+    async def _client(self, number=None):
         async with aiohttp.ClientSession(ws_response_class=StatusSocket) as session, AsyncExitStack() as cleanup:
             # A warm poll has its own socket and a known household.
             # Its capability query must not queue the next command behind it.
             independent = self._household and asyncio.current_task() is self._task
-            async with nullcontext() if independent else self._discovery, asyncio.timeout(2 * _TIMEOUT):
+            async with nullcontext() if independent else self._discovery:
                 client = SonosWebsocket(
                     str(self._cfg.host), player_id=self._cfg.player_id, household_id=self._household or None, session=session, timeout=_TIMEOUT
                 )
@@ -373,9 +384,11 @@ class SonosAdapter(AdapterBase):
                         await client.close()
 
                 cleanup.push_async_callback(close)
-                capability = await _capability(client, self._cfg)
-                if self._cfg.playback != "read" and capability != "unknown":
-                    self._household = await client.get_household_id()
+                with self.player_check(number):
+                    async with asyncio.timeout(2 * _TIMEOUT):
+                        capability = await _capability(client, self._cfg)
+                        if self._cfg.playback != "read" and capability != "unknown":
+                            self._household = await client.get_household_id()
             yield client, capability
 
     async def _run(self) -> None:

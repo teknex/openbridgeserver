@@ -1073,3 +1073,96 @@ async def test_reload_during_grouped_readiness_stops_old_publication(rig):
     assert recovered["session"] != grouped["session"]
     assert published == [r.bindings["audio_ready"].id] * 2
     assert not r.loads
+
+
+async def test_unanswered_discovery_supersedes_completion_poll(rig, monkeypatch):
+    from aiohttp import web
+
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    previous = r.adapter.last_poll
+    r.player.success = False
+    r.adapter._refresh.set()
+    await until(lambda: r.adapter.last_poll != previous)
+    assert r.adapter._state["audio_clip"] == "unknown"
+    r.player.success = True
+
+    captured, release = asyncio.Event(), asyncio.Event()
+    send = web.WebSocketResponse.send_json
+
+    async def hold_success(ws, data, **kwargs):
+        if "players" in data[1] and not captured.is_set():
+            captured.set()
+            await release.wait()
+        await send(ws, data, **kwargs)
+
+    monkeypatch.setattr(web.WebSocketResponse, "send_json", hold_success)
+    try:
+        await r.device.socket.send_json(snapshot(("owned", "DONE")))
+        await until(lambda: captured.is_set() and not r.adapter.audio.tasks)
+        assert r.saved[-1]["phase"] == "done"
+        previous = r.adapter.last_poll
+        calls = len(r.player.calls)
+        r.player.silent = True
+        # The player's discovery timeout must precede the request deadline.
+        monkeypatch.setattr("obs.adapters.sonos.adapter._TIMEOUT", 0.5)
+        second = r.request(2, seconds=5)
+        await r.send(second)
+        await until(lambda: "getGroups" in r.player.calls[calls:])
+    finally:
+        release.set()
+
+    await until(lambda: r.adapter.last_poll != previous and not r.adapter.audio.tasks)
+    assert r.saved[-1]["order"] == 2 and r.saved[-1]["phase"] == "skipped"
+    assert "subscribe" not in r.player.calls[calls:]
+    assert r.readings[-1]["reason"] == r.adapter.reason() == "unknown"
+    assert not any(sample["ready"] for sample in r.readings[1:])
+    assert not await r.db.fetchone("SELECT 1 FROM sonos_effects")
+
+    r.player.silent = False
+    r.adapter._refresh.set()
+    await until(lambda: r.readings[-1]["ready"])
+    assert r.readings[-1]["session"] == second["session"]
+    await r.send(second)
+    assert r.saved[-1]["phase"] == "skipped" and not r.adapter.audio.tasks
+    assert r.loads == [23] and r.player.calls.count("loadAudioClip") == 1
+    assert "cancelAudioClip" not in r.player.calls
+
+
+async def test_state_read_timeout_inhibits_until_fresh_poll(rig, monkeypatch):
+    async def timed_out():
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.adapter, "_read", timed_out)
+        await rig.send(rig.request())
+        await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["phase"] == "skipped"
+    assert rig.readings[-1]["reason"] == "unknown"
+    rig.adapter._refresh.set()
+    await until(lambda: rig.readings[-1]["ready"])
+    assert not rig.loads
+
+
+async def test_local_read_contention_expires_without_player_failure(rig):
+    calls = list(rig.player.calls)
+    async with rig.adapter._reads:
+        await rig.send(rig.request(seconds=0.25))
+        await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["reason"] == "expired" and rig.saved[-1]["number"] == 1
+    assert rig.readings[-1]["ready"] and rig.player.calls == calls
+
+
+async def test_silent_completion_poll_recovers_without_replaying(rig, monkeypatch):
+    await rig.send(rig.request())
+    await until(lambda: rig.saved[-1]["phase"] == "active")
+    monkeypatch.setattr("obs.adapters.sonos.adapter._TIMEOUT", 0.5)
+    rig.player.silent = True
+    await rig.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: rig.readings[-1]["reason"] == "unknown")
+    assert not any(sample["ready"] for sample in rig.readings[1:])
+    rig.player.silent = False
+    rig.adapter._refresh.set()
+    await until(lambda: rig.readings[-1]["ready"])
+    assert rig.saved[-1]["phase"] == "done" and rig.loads == [23]
