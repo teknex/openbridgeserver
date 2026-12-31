@@ -415,6 +415,27 @@ class TestStartAll:
 
 class TestStopAll:
     @pytest.mark.asyncio
+    async def test_failed_signal_does_not_skip_remaining_shutdowns(self, caplog):
+        events = []
+
+        class SignallingAdapter(_MockAdapterInstance):
+            def begin_shutdown(self):
+                events.append(self._instance_name)
+                if self._instance_name == "broken":
+                    raise RuntimeError("shutdown failed")
+
+        for name in ("broken", "healthy"):
+            instance = SignallingAdapter(name=name)
+            instance.disconnect.side_effect = lambda: events.append("disconnect")
+            reg._instances[name] = instance
+
+        await stop_all()
+
+        assert events == ["broken", "healthy", "disconnect", "disconnect"]
+        assert "Adapter shutdown signal failed" in caplog.text
+        assert not reg._instances
+
+    @pytest.mark.asyncio
     async def test_disconnects_all_instances_and_clears(self):
         inst1 = _MockAdapterInstance()
         inst2 = _MockAdapterInstance()

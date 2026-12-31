@@ -265,6 +265,8 @@ async def test_uncertain_after_restart(rig):
     r.device.load = "close"
     r.device.after_load = ()
     item = r.request()
+    status = r.bindings["audio_status"]
+    assert await r.adapter.read(status) is None
     await r.send(item)
     await until(lambda: r.saved[-1]["phase"] == "unknown")
     await r.adapter.disconnect()
@@ -272,6 +274,7 @@ async def test_uncertain_after_restart(rig):
     await r.db.connect()
     await r.adapter.connect()
     assert r.adapter.blocked
+    assert json.loads(await r.adapter.read(status)) == r.saved[-1]
     await r.send(item)
     assert r.saved[-1]["reason"] == "session"
     await r.send(r.request(2))
@@ -281,6 +284,34 @@ async def test_uncertain_after_restart(rig):
     await r.adapter.recover(r.adapter.confirmation)
     assert r.loads == [23] and not r.adapter.blocked
     assert "token=" not in str(dict(await r.db.fetchone("SELECT * FROM sonos_state")))
+
+
+async def test_recovery_requires_eligible_player_and_unchanged_confirmation(rig):
+    r = rig
+    r.device.load, r.device.after_load = "close", ()
+    await r.send(r.request())
+    await until(lambda: r.adapter.blocked and not r.adapter.audio.tasks)
+    confirmation = r.adapter.confirmation
+    r.player.mute = 1
+    with pytest.raises(ValueError, match="Ineligible"):
+        await r.adapter.recover(confirmation)
+    assert r.adapter.pending and r.adapter.admitting
+
+    async def reload_before_reply(ws, command, options):
+        await r.adapter.reload_bindings(list(r.bindings.values()))
+        await r.device.handle(ws, command, options)
+
+    r.player.mute = 0
+    r.player.clip_handler = reload_before_reply
+    with pytest.raises(ValueError, match="Changed"):
+        await r.adapter.recover(confirmation)
+    assert r.adapter.pending and r.adapter.confirmation != confirmation
+    assert await r.db.fetchone("SELECT 1 FROM sonos_effects")
+
+    r.player.clip_handler = r.device.handle
+    await r.adapter.recover(r.adapter.confirmation)
+    assert not r.adapter.pending and not await r.db.fetchone("SELECT 1 FROM sonos_effects")
+    assert r.player.calls.count("loadAudioClip") == 1 and "cancelAudioClip" not in r.player.calls
 
 
 async def test_limit_and_idle(rig, monkeypatch):

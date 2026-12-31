@@ -6,6 +6,7 @@ from time import monotonic
 
 import pytest
 
+from obs import audio
 from obs.adapters.sonos import announcements, storage
 from tests.adapters.test_sonos_audio import catalogue_rig  # noqa: F401
 from tests.sonos_player import snapshot, synthetic_player, until  # noqa: F401
@@ -157,21 +158,109 @@ async def test_last_entry_can_take_over_and_finish(rig, monkeypatch):
     assert r.loads == [23, 19] and r.player.calls.count("cancelAudioClip") == 1
 
 
-async def test_cancel_during_reader_handoff(rig, monkeypatch):
+@pytest.mark.parametrize("change, reason", [({"mute": 1}, "muted"), ({"capabilities": []}, "unsupported"), ({"capabilities": None}, "unknown")])
+async def test_readiness_tracks_player_eligibility(rig, change, reason):
+    vars(rig.player).update(change)
+    await rig.adapter._poll()
+    assert not rig.readings[-1]["ready"] and rig.readings[-1]["reason"] == reason
+    rig.player.mute = 0
+    rig.player.capabilities = ["AUDIO_CLIP"]
+    await rig.adapter._poll()
+    assert rig.readings[-1]["ready"] and not rig.player.clips
+
+
+async def test_expired_media_link_is_not_dispatched_or_retried(rig, monkeypatch):
+    event = rig.request()
+    with monkeypatch.context() as patch:
+        patch.setattr(audio, "LIFETIME", 0)
+        await rig.send(event)
+        await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["reason"] == "expired" and rig.saved[-1]["number"] == 1
+    await rig.send(event)
+    assert rig.saved[-1]["reason"] == "expired" and not rig.player.clips
+    rig.device.after_load = (snapshot(("owned", "DONE")),)
+    await rig.send(rig.request(2, volume=13))
+    await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.loads == [13] and rig.player.calls.count("loadAudioClip") == 1
+
+
+@pytest.mark.parametrize("reason", ["muted", "unsupported"])
+async def test_ineligible_replacement_preserves_owned_clip(rig, monkeypatch, reason):
+    await rig.send(rig.request())
+    await until(lambda: rig.saved[-1]["phase"] == "active")
+    if reason == "unsupported":
+        rig.player.capabilities = []
+    else:
+        read = rig.adapter._read
+
+        async def mute_after_read():
+            state = await read()
+            rig.player.mute = 1
+            return state
+
+        monkeypatch.setattr(rig.adapter, "_read", mute_after_read)
+    await rig.send(rig.request(2, priority=10))
+    await until(lambda: rig.adapter.audio.replacement is None)
+    assert rig.saved[-1]["order"] == 2 and rig.saved[-1]["reason"] == reason
+    assert rig.player.calls.count("loadAudioClip") == 1 and "cancelAudioClip" not in rig.player.calls
+    await rig.cancel(1)
+    await until(lambda: not rig.adapter.audio.tasks)
+    assert rig.saved[-1]["phase"] == "dismissed" and rig.player.clips[-1][1] == {"id": "owned"}
+
+
+@pytest.mark.parametrize("change", ["cancel", "mute"])
+async def test_change_during_subscription_blocks_load(rig, change):
+    async def before_reply(ws, command, options):
+        if change == "cancel":
+            await rig.cancel(1)
+        else:
+            rig.player.mute = 1
+        await rig.device.handle(ws, command, options)
+
+    rig.player.clip_handler = before_reply
+    await rig.send(rig.request())
+    await until(lambda: not rig.adapter.audio.tasks)
+    result = rig.saved[-1]
+    assert result["op"] == "play"
+    if change == "cancel":
+        assert result["phase"] == "cancelled_before_load"
+    else:
+        assert result["phase"] == "skipped" and result["reason"] == "muted"
+    assert [cmd["command"] for cmd, _ in rig.player.clips] == ["subscribe"]
+    assert not await rig.db.fetchone("SELECT 1 FROM sonos_effects")
+
+
+@pytest.mark.parametrize("action", ["cancel", "lose_before_load", "lose_before_cancel"])
+async def test_cancel_during_reader_handoff(rig, monkeypatch, action):
     from obs.adapters.sonos.clips import StatusSocket
 
     original = StatusSocket.wait_or_cancel
 
     async def handoff(socket, signal):
         await original(socket, signal)
-        if signal.is_set():
+        if not signal.is_set():
+            return
+        # The first reader yields to load. Once loaded, the next yields to cancel.
+        if action == "cancel":
             await rig.cancel(1)
+        elif action == "lose_before_load" or rig.loads:
+            await socket.close()
 
     monkeypatch.setattr(StatusSocket, "wait_or_cancel", handoff)
     await rig.send(rig.request())
+    if action == "lose_before_cancel":
+        await until(lambda: rig.saved[-1]["phase"] == "active")
+        await rig.cancel(1)
     await until(lambda: not rig.adapter.audio.tasks)
-    assert rig.saved[-1]["phase"] == "cancelled_before_load"
-    assert not rig.loads and not await rig.db.fetchone("SELECT 1 FROM sonos_effects")
+    assert "cancelAudioClip" not in rig.player.calls
+    if action == "lose_before_cancel":
+        assert rig.saved[-1]["phase"] == "unknown" and rig.saved[-1]["reason"] == "cancel_unknown"
+        assert rig.adapter.pending and await rig.db.fetchone("SELECT 1 FROM sonos_effects")
+        assert rig.loads == [23] and rig.player.calls.count("loadAudioClip") == 1
+    else:
+        assert rig.saved[-1]["phase"] == ("cancelled_before_load" if action == "cancel" else "skipped")
+        assert not rig.loads and "loadAudioClip" not in rig.player.calls
+        assert not await rig.db.fetchone("SELECT 1 FROM sonos_effects")
 
 
 async def test_session_rotation_during_shutdown_does_not_replace_owner(rig, monkeypatch):

@@ -32,6 +32,7 @@ class Player:
     success = True
     silent = False
     replace_on = None
+    ungroup_on = None
     control_id = None
     coordinator = None
     clip_handler = None
@@ -51,6 +52,8 @@ class Player:
     async def soap(self, request):
         service, action = request.headers["SOAPACTION"].split("#")
         self.calls.append(action)
+        if action == self.ungroup_on:
+            self.peer = False
         if action == self.replace_on:
             self.uid = self.websocket_id = OTHER
             self.peer = False

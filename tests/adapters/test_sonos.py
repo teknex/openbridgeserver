@@ -32,6 +32,9 @@ def test_source_only():
     with pytest.raises(ValidationError):
         SonosBindingConfig(metric="play")
     config = SonosBindingConfig(metric="volume")
+    SonosAdapter.validate_binding_data_type(config, "INTEGER")
+    with pytest.raises(ValueError, match="INTEGER"):
+        SonosAdapter.validate_binding_data_type(config, "STRING")
     SonosAdapter.validate_binding_direction(config, "SOURCE")
     with pytest.raises(ValueError, match="SOURCE"):
         SonosAdapter.validate_binding_direction(config, "BOTH")
@@ -144,6 +147,28 @@ async def test_replacement_during_poll_discards_entire_sample(player, action):
         assert "probe" not in player.calls
     finally:
         await instance.disconnect()
+
+
+async def test_group_change_during_read_discards_sample_even_with_stable_player_id(player):
+    player.ungroup_on = "GetMute"
+    instance = SonosAdapter(EventBus(), CONFIG)
+    await instance._poll()
+    assert instance.last_detail_code == "sonosPlayerMismatch"
+    assert await instance.read(binding("volume")) is None
+    await instance._poll()
+    assert instance.connected and await instance.read(binding("group_members")) == PLAYER
+
+
+async def test_read_budget_exhaustion_stops_further_soap_calls(player, monkeypatch):
+    instance = SonosAdapter(EventBus(), CONFIG)
+    # Spend the read budget on the initial topology check.
+    with monkeypatch.context() as patch:
+        patch.setattr(adapter, "monotonic", lambda: adapter._TIMEOUT if player.calls else 0)
+        await instance._poll()
+    assert instance.last_detail_code == "sonosReadFailed"
+    assert player.calls == ["GetZoneGroupState"]
+    await instance._poll()
+    assert instance.connected and await instance.read(binding("volume")) == player.volume
 
 
 async def test_timeout_isolation_and_automatic_retry(player, monkeypatch):

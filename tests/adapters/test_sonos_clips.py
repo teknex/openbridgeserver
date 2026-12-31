@@ -1,15 +1,34 @@
 """Catalogue playback against simulated AudioClip status and command frames."""
 
 import asyncio
+import importlib.util
+import sys
 
 import pytest
 from sonos_websocket import exception
 
-from obs.adapters.sonos import adapter
+from obs.adapters import registry
+from obs.adapters.sonos import adapter, contract
 from obs.adapters.sonos.adapter import SonosConfig
+from obs.core.event_bus import EventBus
 from obs.core.system_datapoints import SYSTEM_DATAPOINT_IDS
 from tests.adapters.test_sonos_audio import catalogue_rig  # noqa: F401
 from tests.sonos_player import CONFIG, OTHER, snapshot, synthetic_player, until  # noqa: F401
+
+
+@pytest.mark.parametrize("missing, reason", [("soco", "soco"), ("sonos_websocket", "websocket")])
+def test_registration_without_optional_client(monkeypatch, missing, reason):
+    # Re-execute only the adapter in an isolated registry, leaving other imports intact.
+    monkeypatch.setattr(registry, "_adapters", {})
+    monkeypatch.setitem(sys.modules, missing, None)
+    module = importlib.util.module_from_spec(adapter.__spec__)
+    adapter.__spec__.loader.exec_module(module)
+
+    instance = registry.get_class("SONOS")(EventBus(), CONFIG | {"playback": "native"})
+    assert instance.reason() == reason
+    assert not instance.readiness()["ready"]
+    if missing == "sonos_websocket":
+        assert instance.readiness()["mode"] == "read"
 
 
 def test_read_only_client(monkeypatch):
@@ -158,6 +177,13 @@ async def test_cancel_outcome(rig, player, monkeypatch, reply, after, expected):
     results = [s["reason"] or s["phase"] for s in rig.saved if s["op"] == "play"][3:]
     assert results == expected
     assert player.calls.count("cancelAudioClip") == player.calls.count("loadAudioClip") == 1
+
+
+async def test_native_command_cannot_be_reused_for_another_playback_mode(rig):
+    command = rig.bindings["audio_request"]
+    assert contract.validate(command, "native") == "audio_request"
+    with pytest.raises(ValueError, match="Incompatible Sonos mode"):
+        contract.validate(command, "ordinary")
 
 
 async def test_system_binding_and_duplicate_commands_are_inert(rig):

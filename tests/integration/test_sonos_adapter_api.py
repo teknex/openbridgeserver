@@ -338,6 +338,9 @@ async def test_retired_commands_and_partial_import(api, player):
             "adapter_instances": [a for a in exported["adapter_instances"] if a["id"] == owner],
             "app_settings": [{"key": "sonos.last_request." + owner, "value": "1"}],
         }
+        orphan = body["bindings"][0] | {"id": str(uuid.uuid4()), "adapter_instance_id": str(uuid.uuid4())}
+        rejected = await api("POST", "config/import", body | {"bindings": [orphan], "adapter_instances": []})
+        assert rejected["bindings_created"] == 0 and any(orphan["id"] in error for error in rejected["errors"])
         assert not (await api("POST", "config/import", body))["errors"]
         assert (await api("GET", route))["enabled"]
         body["bindings"][0]["send_on_change"] = True
@@ -377,3 +380,63 @@ async def test_disabled_without_playback_client(api, player, monkeypatch, includ
         assert not player.clips
     finally:
         await api("DELETE", route, status=204)
+
+
+async def test_command_ownership_and_binding_migration(api, player):
+    instances = []
+    points = []
+
+    async def create(name, kind="SONOS"):
+        config = CONFIG if kind == "SONOS" else {"host": "127.0.0.1"}
+        row = await api("POST", "adapters/instances", {"adapter_type": kind, "name": name, "config": config, "enabled": False}, 201)
+        instances.append(row["id"])
+        return row["id"]
+
+    async def point():
+        row = await api("POST", "datapoints/", {"name": uuid.uuid4().hex, "data_type": "STRING"}, 201)
+        points.append(row["id"])
+        return f"datapoints/{row['id']}/bindings"
+
+    try:
+        source = await create("Source")
+        target = await create("Target")
+        broker = await create("Broker", "MQTT")
+        route = f"adapters/instances/{source}"
+        await api("POST", route + "/sonos/recover", {"confirmation": "stale"}, 404)
+        command = {"adapter_instance_id": source, "direction": "DEST", "config": {"metric": "audio_request"}}
+        mqtt = {"adapter_instance_id": broker, "direction": "DEST", "config": {"topic": "test/sonos"}}
+        reading = {"adapter_instance_id": source, "direction": "SOURCE", "config": {"metric": "transport"}}
+        read_path = await point()
+        command_path = await point()
+        other_path = await point()
+        read = await api("POST", read_path, reading, 201)
+        await api("POST", read_path, mqtt, 201)
+        await api("POST", read_path, command, 422)
+        bound = await api("POST", command_path, command, 201)
+        await api("POST", command_path, mqtt, 422)
+        await api("POST", other_path, command, 422)
+
+        # A partial reload must not arm the player while a persisted binding is missing.
+        await api("PATCH", route, {"enabled": True, "config": CONFIG | {"playback": "native"}})
+        adapter = get_instance_by_id(source)
+        assert adapter.admitting
+        request = next(b for b in adapter.get_bindings() if str(b.id) == bound["id"])
+        await adapter.reload_bindings([request])
+        with pytest.raises(PermissionError, match="Sonos command disabled"):
+            await adapter.write(request, "{}")
+        assert not player.clips
+        await api("PATCH", route, {"enabled": False})
+
+        # No partial migration of readings while a command still belongs to the player.
+        move = {"target_instance_id": target}
+        await api("POST", route + "/bindings/migrate", move, 422)
+        assert {b["binding_id"] for b in await api("GET", route + "/bindings")} == {read["id"], bound["id"]}
+        await api("DELETE", command_path + "/" + bound["id"], status=204)
+        result = await api("POST", route + "/bindings/migrate", move)
+        assert result["migrated"] == 1 and result["skipped"] == 0
+        assert (await api("GET", f"adapters/instances/{target}/bindings"))[0]["binding_id"] == read["id"]
+    finally:
+        for dp in points:
+            await api("DELETE", "datapoints/" + dp, status=204)
+        for owner in instances:
+            await api("DELETE", "adapters/instances/" + owner, status=204)

@@ -30,8 +30,38 @@ describe('Sonos', () => {
   it('keeps catalogue actions visible, labels their prerequisites and links permitted objects', async () => {
     const w = await panel(null)
     expect(w.text()).toContain('STRING · DEST')
+    expect(w.text()).toContain('AudioClip aus Katalog')
+    expect(w.getComponent(RouterLinkStub).text()).toBe('Bell (inaktiv)')
     expect(w.findComponent(RouterLinkStub).props('to')).toEqual({ name: 'DataPointDetail', params: { id: 'x' } })
     expect(w.find('input').exists()).toBe(false)
+    w.unmount()
+  })
+  it('labels enabled readings as available in all modes', async () => {
+    adapterApi.bindingSchema.mockResolvedValueOnce({ data: { metrics: {
+      volume: { type: 'INTEGER', direction: 'SOURCE', mode: 'read' },
+    } } })
+    adapterApi.instanceBindings.mockResolvedValueOnce({ data: [{
+      config: { metric: 'volume' }, datapoint_id: 'v', binding_id: 'b', datapoint_name: 'Volume', enabled: true,
+    }] })
+    const w = await panel(null)
+    expect(w.text()).toContain('Alle Betriebsarten')
+    expect(w.getComponent(RouterLinkStub).text()).toBe('Volume')
+    w.unmount()
+  })
+  it.each(['success', 'denial'])('ignores a late binding %s from the previous player', async outcome => {
+    const previous = Promise.withResolvers()
+    adapterApi.instanceBindings.mockReturnValueOnce(previous.promise)
+    const w = await panel(null)
+    await w.setProps({ instance: { id: 'office' } })
+    await flushPromises()
+    expect(adapterApi.instanceBindings).toHaveBeenLastCalledWith('office')
+    expect(w.getComponent(RouterLinkStub).text()).toContain('Bell')
+
+    if (outcome === 'success') previous.resolve({ data: [] })
+    else previous.reject(new Error('Access denied'))
+    await flushPromises()
+    expect(w.find('[role=alert]').exists()).toBe(false)
+    expect(w.getComponent(RouterLinkStub).props('to').params.id).toBe('x')
     w.unmount()
   })
   it('identifies a former binding and an unresolved legacy effect without offering an unsafe release', async () => {
