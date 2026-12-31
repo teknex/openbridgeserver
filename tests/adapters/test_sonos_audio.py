@@ -16,7 +16,7 @@ from soco import SoCo
 from sonos_websocket import exception
 
 from obs import audio, config
-from obs.adapters.sonos import announcements
+from obs.adapters.sonos import announcements, storage
 from obs.adapters.sonos.adapter import SonosAdapter
 from obs.adapters.sonos.contract import METRICS, now, parse
 from obs.core.event_bus import DataValueEvent, EventBus
@@ -118,6 +118,72 @@ async def catalogue_rig(player, monkeypatch, tmp_path):
         await adapter.disconnect()
         await db.disconnect()
         audio.clear_links()
+
+
+async def test_ready_after_transient_clip_poll_and_next_dismissal(rig):
+    r = rig
+    first = r.request()
+    await r.send(first)
+    await until(lambda: r.saved[-1]["phase"] == "active")
+
+    # A poll during playback cannot confirm capability. Restore it before DONE.
+    previous = r.adapter.last_poll
+    r.player.capabilities = None
+    r.adapter._refresh.set()
+    await until(lambda: r.adapter.last_poll != previous)
+    r.player.capabilities = ["AUDIO_CLIP"]
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: not r.adapter.audio.tasks)
+    assert r.saved[-1]["phase"] == "done" and not await r.db.fetchone("SELECT 1 FROM sonos_effects")
+    await until(lambda: r.readings[-1]["ready"])
+    assert r.readings[-1]["session"] == first["session"] and r.readings[-1]["active"] is None
+
+    await r.send(first)
+    r.device.load = ({"success": True}, {"id": "next"})
+    r.device.after_load = (snapshot(("next", "ACTIVE")),)
+    r.device.after_cancel = (snapshot(("next", "DISMISSED")),)
+    await r.send(r.request(2, volume=25))
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    await r.cancel(2)
+    await until(lambda: not r.adapter.audio.tasks and r.readings[-1]["ready"])
+    assert r.saved[-1]["phase"] == "dismissed" and r.readings[-1]["session"] == first["session"]
+    assert r.loads == [23, 25]
+    assert [body for head, body in r.player.clips if head["command"] == "cancelAudioClip"] == [{"id": "next"}]
+
+
+@pytest.mark.parametrize("still_muted", [False, True])
+async def test_poll_straddling_done_requires_a_fresh_sample(rig, monkeypatch, still_muted):
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    read = r.adapter._read
+    sampled, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_read():
+        state = await read()
+        sampled.set()
+        await release.wait()
+        return state
+
+    monkeypatch.setattr(r.adapter, "_read", delayed_read)
+    r.player.mute = 1
+    r.adapter._refresh.set()
+    await asyncio.wait_for(sampled.wait(), timeout=2)
+    r.player.mute = int(still_muted)
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: not r.adapter.audio.tasks)
+    assert r.saved[-1]["phase"] == "done"
+    assert not any(sample["ready"] for sample in r.readings[1:])
+    sampled.clear()
+    release.set()
+    await asyncio.wait_for(sampled.wait(), timeout=2)
+    if still_muted:
+        await until(lambda: r.readings[-1]["reason"] == "muted")
+        assert not any(sample["ready"] for sample in r.readings[1:])
+        r.player.mute = 0
+        r.adapter._refresh.set()
+    await until(lambda: r.readings[-1]["ready"])
+    assert r.adapter.reason() == "ready" and r.loads == [23]
 
 
 async def test_cancel_before_delivery_only_blocks_target(rig):
@@ -236,6 +302,45 @@ async def test_eligibility_catalogue_and_freshness(rig):
     await r.send(r.request(10, priority=20))
     await until(lambda: r.saved[-1]["reason"] == "not_found")
     assert r.loads == [23] and "cancelAudioClip" not in r.player.calls
+
+
+@pytest.mark.parametrize("scenario", ["dismiss", "cancel", "done_during_allocation"])
+async def test_takeover_defers_refresh_until_replacement_settles(rig, monkeypatch, scenario):
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    polls = []
+    poll = r.adapter._poll
+
+    async def observe_poll():
+        polls.append(r.adapter.audio.latest.get(("A", 2), {}).get("phase"))
+        await poll()
+
+    allocate = storage.allocate
+
+    async def finish_before_allocation(*args):
+        await r.device.socket.send_json(snapshot(("owned", "DONE")))
+        await until(lambda: not r.adapter.audio.tasks)
+        return await allocate(*args)
+
+    async def respond(ws, command, options):
+        if scenario == "cancel" and command["command"] == "subscribe":
+            await r.cancel(2)
+        await r.device.handle(ws, command, options)
+
+    monkeypatch.setattr(r.adapter, "_poll", observe_poll)
+    if scenario == "done_during_allocation":
+        monkeypatch.setattr(storage, "allocate", finish_before_allocation)
+    r.player.clip_handler = respond
+    r.device.load = ({"success": True}, {"id": "next"})
+    r.device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
+    await r.send(r.request(2, priority=10, volume=25))
+    await until(lambda: not r.adapter.audio.tasks and r.readings[-1]["ready"])
+    assert polls == ["cancelled_before_load" if scenario == "cancel" else "done"]
+    assert not any(sample["ready"] for sample in r.readings[1:-1])
+    assert r.loads == ([23] if scenario == "cancel" else [23, 25])
+    cancels = [body for head, body in r.player.clips if head["command"] == "cancelAudioClip"]
+    assert cancels == ([] if scenario == "done_during_allocation" else [{"id": "owned"}])
 
 
 @pytest.mark.parametrize("seconds,disarm", [(2, False), (5, False), (5, True)])

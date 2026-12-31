@@ -139,6 +139,7 @@ class SonosAdapter(AdapterBase):
         self.confirmation = uuid.uuid4().hex
         self._task: asyncio.Task | None = None
         self._refresh = asyncio.Event()
+        self._checking_after_clip = False
         self._state: dict[str, Any] = {}
         self._sent: dict = {}
         self._household = self._cfg.household_id
@@ -174,7 +175,7 @@ class SonosAdapter(AdapterBase):
             return "recovery"
         if not self.admitting:
             return "bindings"
-        if self.audio.full or self.audio.active or self.audio.replacement:
+        if self._checking_after_clip or self.audio.refresh_due or self.audio.full or self.audio.active or self.audio.replacement:
             return "busy"
         if self._state["mute"]:
             return "muted"
@@ -206,6 +207,12 @@ class SonosAdapter(AdapterBase):
             "last_result": self.last_result,
             "confirmation": self.confirmation if self.admitting else None,
         }
+
+    def refresh_after_clip(self):
+        # A poll during playback may describe transient player state. Keep
+        # readiness busy until the poller checks again after the clip.
+        self._checking_after_clip = True
+        self._refresh.set()
 
     async def ready(self):
         for b in self._bindings:
@@ -388,6 +395,9 @@ class SonosAdapter(AdapterBase):
                 logger.debug("Sonos capability read failed (%s)", type(exc).__name__)
                 state["audio_clip"] = "unknown"
 
+        if self._checking_after_clip and self._refresh.is_set():
+            return  # This poll started before the clip finished.
+        self._checking_after_clip = False
         if not code:
             self.last_poll = now().isoformat()
         if state != self._state:

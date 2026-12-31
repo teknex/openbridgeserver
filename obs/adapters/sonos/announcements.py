@@ -72,6 +72,7 @@ class Announcements:
         self.allocating = None
         self.full = False
         self.draining = False
+        self.refresh_due = False
         self.tasks = set()
 
     def spawn(self, coro):
@@ -234,6 +235,8 @@ class Announcements:
         finally:
             if finished:
                 self.complete(finished)
+                if result["phase"] in ("done", "done_without_active", "dismissed"):
+                    self.refresh_due = True
                 self.latest[finished.key] = result
         # Disarm can publish uncertainty while a numbered play update (or
         # its redelivery) waits for SQLite. Controls have their own receipts.
@@ -242,6 +245,11 @@ class Announcements:
             if self.latest[key] is not result:
                 return
         await self.adapter.notify_audio(result)
+        # A takeover can still be allocating, or start from a terminal
+        # status handler. Leave the player reads to it until it settles.
+        if self.refresh_due and not (self.allocating or self.active or self.replacement):
+            self.refresh_due = False
+            self.adapter.refresh_after_clip()
         await self.adapter.ready()
 
     def clear_idle(self, episode):
