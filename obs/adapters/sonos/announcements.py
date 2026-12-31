@@ -72,7 +72,6 @@ class Announcements:
         self.allocating = None
         self.full = False
         self.draining = False
-        self.refresh_due = False
         self.tasks = set()
 
     def spawn(self, coro):
@@ -236,7 +235,7 @@ class Announcements:
             if finished:
                 self.complete(finished)
                 if result["phase"] in ("done", "done_without_active", "dismissed"):
-                    self.refresh_due = True
+                    self.adapter.refresh_due = True
                 self.latest[finished.key] = result
         # Disarm can publish uncertainty while a numbered play update (or
         # its redelivery) waits for SQLite. Controls have their own receipts.
@@ -244,11 +243,9 @@ class Announcements:
             key = result["episode"], result["order"]
             if self.latest[key] is not result:
                 return
-        await self.adapter.notify_audio(result)
-        # A takeover can still be allocating, or start from a terminal
-        # status handler. Leave the player reads to it until it settles.
-        if self.refresh_due and not (self.allocating or self.active or self.replacement):
-            self.refresh_due = False
+        try:
+            await self.adapter.notify_audio(result)
+        finally:
             self.adapter.refresh_after_clip()
         await self.adapter.ready()
 
@@ -262,10 +259,10 @@ class Announcements:
         self.closed.add(episode)
         self.check_capacity()
 
-    async def eligible(self, job, media):
+    async def eligible(self, job, media, *, initial=False):
         if refusal := job.refusal(media):
             return refusal
-        state = await self.adapter._read()
+        state = await self.adapter.initial_state() if initial else await self.adapter._read()
         if state["mute"]:
             return "muted"
         if state["group_members"] != self.player:
@@ -284,7 +281,7 @@ class Announcements:
         item = job.play
         async with asyncio.timeout_at(job.until - monotonic() + asyncio.get_running_loop().time()):
             media = await audio.resolve(item.media_id, self.player)
-            if refusal := await self.eligible(job, media):
+            if refusal := await self.eligible(job, media, initial=True):
                 return refusal
             if old:
                 async with self.adapter._client() as (_, capability):

@@ -151,6 +151,179 @@ async def test_ready_after_transient_clip_poll_and_next_dismissal(rig):
     assert [body for head, body in r.player.clips if head["command"] == "cancelAudioClip"] == [{"id": "next"}]
 
 
+async def test_reload_interrupting_done_refreshes_the_new_session(rig, monkeypatch):
+    r = rig
+    play = r.request()
+    await r.send(play)
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    writing = asyncio.Event()
+    outcome = storage.outcome
+
+    async def hold_done(owner, result):
+        if result["phase"] == "done":
+            writing.set()
+            await asyncio.Event().wait()  # Cancelled as the old session drains.
+        await outcome(owner, result)
+
+    monkeypatch.setattr(storage, "outcome", hold_done)
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(writing.is_set)
+    assert not await r.db.fetchone("SELECT 1 FROM sonos_effects")
+
+    r.player.block = asyncio.Event()
+    await r.adapter.reload_bindings(list(r.bindings.values()))
+    await until(r.player.waiting.is_set)
+    assert r.adapter.audio.session != play["session"] and r.adapter.reason() == "busy"
+    r.player.block.set()
+    await until(lambda: r.readings[-1]["session"] != play["session"])
+    assert r.readings[-1]["ready"] and r.loads == [23]
+
+
+async def test_close_on_done_keeps_new_session_inhibited_until_fresh_poll(rig):
+    r = rig
+    old = r.adapter.audio
+    for order in range(1, 511):
+        await r.cancel(order, "seed")
+    play = r.request()
+    await r.send(play)
+    await until(lambda: r.saved[-1]["phase"] == "active")
+
+    async def close_on_done(event):
+        if event.binding_id == r.bindings["audio_status"].id and json.loads(event.value)["phase"] == "done":
+            await r.cancel()  # Entry 512 rotates the session during terminal publication.
+
+    r.bus.subscribe(DataValueEvent, close_on_done)
+    r.player.mute = 1
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: not old.tasks and r.readings[-1]["reason"] == "muted")
+    assert old.full and r.readings[-1]["session"] != play["session"]
+    assert not any(sample["ready"] for sample in r.readings[1:])
+
+    r.player.mute = 0
+    r.adapter._refresh.set()
+    await until(lambda: r.readings[-1]["ready"])
+    await r.send(play)
+    assert r.saved[-1]["reason"] == "session" and r.loads == [23]
+    assert "cancelAudioClip" not in r.player.calls
+
+
+@pytest.mark.parametrize("mute_on_subscribe", [False, True])
+async def test_second_press_during_completion_poll(rig, monkeypatch, mute_on_subscribe):
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    r.player.calls.clear()
+    r.player.block = asyncio.Event()
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: r.player.waiting.is_set() and not r.adapter.audio.tasks)
+    assert r.saved[-1]["phase"] == "done" and not r.readings[-1]["ready"]
+
+    resolve = audio.resolve
+
+    async def resolve_second(*args):
+        media = await resolve(*args)
+        r.player.block.set()  # Resume the poll as the second request enters preflight.
+        return media
+
+    async def respond(ws, command, options):
+        if command["command"] == "subscribe" and mute_on_subscribe:
+            r.player.mute = 1
+        await r.device.handle(ws, command, options)
+
+    monkeypatch.setattr(audio, "resolve", resolve_second)
+    r.player.clip_handler = respond
+    r.device.load = ({"success": True}, {"id": "next"})
+    r.device.after_load = (snapshot(("next", "ACTIVE")),)
+    r.device.after_cancel = (snapshot(("next", "DISMISSED")),)
+    await r.send(r.request(2, volume=25))
+    await until(lambda: r.saved[-1]["phase"] in ("active", "skipped"))
+    assert r.saved[-1]["order"] == 2
+    if mute_on_subscribe:
+        assert r.saved[-1]["reason"] == "muted" and r.loads == [23]
+    else:
+        assert r.saved[-1]["phase"] == "active" and r.loads == [23, 25]
+    # One initial sample, followed by fresh checks before and after reservation.
+    preflight = r.player.calls[: r.player.calls.index("subscribe")]
+    assert preflight.count("GetMute") == preflight.count("getGroups") == 1
+    if mute_on_subscribe:
+        await until(lambda: r.readings[-1]["reason"] == "muted")
+    else:
+        assert r.player.calls.count("GetMute") == 3
+
+
+@pytest.mark.parametrize("held", ["mute", "invalid", "capability"])
+async def test_second_press_needs_fresh_eligibility_during_poll(rig, monkeypatch, held):
+    from aiohttp import web
+
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    captured, release = asyncio.Event(), asyncio.Event()
+    if held != "capability":
+        r.player.mute = 1 if held == "mute" else 2
+        prepare = web.Response.prepare
+        resolve = audio.resolve
+
+        async def hold_mute(response, request):
+            if request.headers.get("SOAPACTION", "").endswith("#GetMute"):
+                captured.set()
+                await release.wait()
+            return await prepare(response, request)
+
+        async def resolve_second(*args):
+            media = await resolve(*args)
+            release.set()
+            return media
+
+        monkeypatch.setattr(web.Response, "prepare", hold_mute)
+        monkeypatch.setattr(audio, "resolve", resolve_second)
+    else:
+        send = web.WebSocketResponse.send_json
+
+        async def hold_groups(ws, data, **kwargs):
+            if "players" in data[1] and not captured.is_set():
+                captured.set()
+                await release.wait()
+            await send(ws, data, **kwargs)
+
+        monkeypatch.setattr(web.WebSocketResponse, "send_json", hold_groups)
+
+    r.player.calls.clear()
+    r.device.load = ({"success": True}, {"id": "next"})
+    r.device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
+    try:
+        await r.device.socket.send_json(snapshot(("owned", "DONE")))
+        await until(lambda: captured.is_set() and not r.adapter.audio.tasks)
+        r.player.mute = 0
+        await r.send(r.request(2, volume=25))
+        async with asyncio.timeout(1):
+            await until(lambda: not r.adapter.audio.tasks)
+        assert r.saved[-1]["phase"] == "done" and r.loads == [23, 25]
+        if held == "capability":
+            assert r.player.calls.count("getGroups") == 2
+    finally:
+        release.set()
+    await until(lambda: r.readings[-1]["ready"])
+
+
+async def test_expiring_press_does_not_cancel_completion_poll(rig):
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    r.player.block = asyncio.Event()
+    await r.device.socket.send_json(snapshot(("owned", "DONE")))
+    await until(lambda: r.player.waiting.is_set() and not r.adapter.audio.tasks)
+
+    second = r.request(2, seconds=0.25)
+    await r.send(second)
+    await until(lambda: not r.adapter.audio.tasks)
+    assert r.saved[-1]["reason"] == "expired" and not r.readings[-1]["ready"]
+    r.player.block.set()
+    await until(lambda: r.readings[-1]["ready"])
+    await r.send(second)
+    assert r.saved[-1]["reason"] == "expired" and r.loads == [23]
+
+
 @pytest.mark.parametrize("still_muted", [False, True])
 async def test_poll_straddling_done_requires_a_fresh_sample(rig, monkeypatch, still_muted):
     r = rig

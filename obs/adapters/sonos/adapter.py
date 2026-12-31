@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 import xml.etree.ElementTree as ET
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from ipaddress import IPv4Address
 from time import monotonic
 from typing import Any, Literal
@@ -139,7 +139,9 @@ class SonosAdapter(AdapterBase):
         self.confirmation = uuid.uuid4().hex
         self._task: asyncio.Task | None = None
         self._refresh = asyncio.Event()
+        self.refresh_due = False
         self._checking_after_clip = False
+        self._refresh_read: asyncio.Task | None = None
         self._state: dict[str, Any] = {}
         self._sent: dict = {}
         self._household = self._cfg.household_id
@@ -175,7 +177,7 @@ class SonosAdapter(AdapterBase):
             return "recovery"
         if not self.admitting:
             return "bindings"
-        if self._checking_after_clip or self.audio.refresh_due or self.audio.full or self.audio.active or self.audio.replacement:
+        if self._checking_after_clip or self.refresh_due or self.audio.full or self.audio.active or self.audio.replacement:
             return "busy"
         if self._state["mute"]:
             return "muted"
@@ -209,10 +211,12 @@ class SonosAdapter(AdapterBase):
         }
 
     def refresh_after_clip(self):
-        # A poll during playback may describe transient player state. Keep
-        # readiness busy until the poller checks again after the clip.
-        self._checking_after_clip = True
-        self._refresh.set()
+        # A terminal handler can rotate the session or start a takeover.
+        # Keep the inhibition on the adapter and defer reads until idle.
+        if self.refresh_due and not (self.audio.allocating or self.audio.active or self.audio.replacement):
+            self.refresh_due = False
+            self._checking_after_clip = True
+            self._refresh.set()
 
     async def ready(self):
         for b in self._bindings:
@@ -277,6 +281,8 @@ class SonosAdapter(AdapterBase):
             self.confirmation = uuid.uuid4().hex
         await self.audio.stop()
         self.audio = Announcements(self)
+        # Draining can interrupt a terminal write before it schedules the poll.
+        self.refresh_after_clip()
         if _writers.get(self._cfg.player_id) is self:
             del _writers[self._cfg.player_id]
 
@@ -338,8 +344,10 @@ class SonosAdapter(AdapterBase):
     @asynccontextmanager
     async def _client(self):
         async with aiohttp.ClientSession(ws_response_class=StatusSocket) as session, AsyncExitStack() as cleanup:
-            # Serialize cold discovery, then let polling continue during playback.
-            async with self._discovery, asyncio.timeout(2 * _TIMEOUT):
+            # A warm completion poll has its own socket and a known household.
+            # Its capability query must not queue the next command behind it.
+            independent = self._checking_after_clip and self._household and asyncio.current_task() is self._task
+            async with nullcontext() if independent else self._discovery, asyncio.timeout(2 * _TIMEOUT):
                 client = SonosWebsocket(
                     str(self._cfg.host), player_id=self._cfg.player_id, household_id=self._household or None, session=session, timeout=_TIMEOUT
                 )
@@ -363,17 +371,35 @@ class SonosAdapter(AdapterBase):
             except TimeoutError:
                 pass
 
+    async def initial_state(self):
+        # Join only a still-running post-clip sample. The checks on both
+        # sides of the loading reservation always take independent readings.
+        read = self._refresh_read
+        if read is not None and not read.done():
+            # A press timing out must not cancel the poll. A failure or
+            # adverse sample may predate the press, so check it afresh.
+            await asyncio.wait((read,))
+            if read.exception() is None:
+                state = read.result()
+                if not state["mute"] and state["group_members"] == self._cfg.player_id:
+                    return state
+        return await self._read()
+
     async def _read(self) -> dict[str, Any]:
         # SoCo shares a player object per IP. Serialize polling and preflight.
         async with self._reads:
             # Cancelling to_thread does not stop a running request. Drain it before
             # disconnect returns so a restarted instance cannot overlap the old one.
             worker = asyncio.create_task(asyncio.to_thread(_read_state, self._cfg))
+            if self._checking_after_clip and asyncio.current_task() is self._task:
+                self._refresh_read = worker
             try:
                 return await asyncio.shield(worker)
             except asyncio.CancelledError:
                 await asyncio.gather(worker, return_exceptions=True)
                 raise
+            finally:
+                self._refresh_read = None
 
     async def _poll(self) -> None:
         code = None
@@ -384,6 +410,13 @@ class SonosAdapter(AdapterBase):
         except Exception as exc:  # noqa: BLE001 - isolate client and malformed device responses at the polling boundary
             logger.debug("Sonos state read failed (%s)", type(exc).__name__)
             code = "sonosReadFailed"
+
+        if self._checking_after_clip and self.audio.active:
+            # A new press needs its own socket and capability check. Leave
+            # discovery to that job and finish refreshing when it settles.
+            self.refresh_due = True
+            self._checking_after_clip = False
+            return
 
         if code:
             state = {"available": False, "audio_clip": "unknown"}
