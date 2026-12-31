@@ -264,9 +264,9 @@ class Announcements:
             return refusal
         state = await self.adapter.initial_state() if initial else await self.adapter._read()
         if state["mute"]:
-            return "muted"
+            return self.adapter.refuse(job.number, "muted")
         if state["group_members"] != self.player:
-            return "grouped"
+            return self.adapter.refuse(job.number, "grouped")
         return self.refusal(job, media)
 
     def refusal(self, job, media):
@@ -286,7 +286,7 @@ class Announcements:
             if old:
                 async with self.adapter._client() as (_, capability):
                     if capability != "supported":
-                        return capability
+                        return self.adapter.refuse(job.number, capability)
                 if refusal := await self.eligible(job, media):
                     return refusal
                 old.request.cancel.set()
@@ -297,7 +297,7 @@ class Announcements:
                 self.replacement = None
         async with self.adapter._client() as (client, capability):
             if capability != "supported":
-                return "capability_" + capability
+                return self.adapter.refuse(job.number, "capability_" + capability)
 
             async def before_load():
                 if refusal := await self.eligible(job, media):
@@ -357,7 +357,7 @@ class Announcements:
         except TimeoutError:
             result = job.request.failure if job.request.sent else "expired"
         except Exception:  # noqa: BLE001 - never expose transport exceptions containing a bearer link
-            result = job.request.failure if job.request.sent else "unavailable"
+            result = job.request.failure if job.request.sent else self.adapter.refuse(job.number, "unavailable")
         finally:
             result = result or job.request.failure
             unknown = job.request.sent and result.endswith("_unknown")

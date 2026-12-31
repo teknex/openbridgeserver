@@ -272,6 +272,7 @@ async def test_second_press_needs_fresh_eligibility_during_poll(rig, monkeypatch
 
         async def resolve_second(*args):
             media = await resolve(*args)
+            r.player.calls.clear()
             release.set()
             return media
 
@@ -301,6 +302,12 @@ async def test_second_press_needs_fresh_eligibility_during_poll(rig, monkeypatch
         assert r.saved[-1]["phase"] == "done" and r.loads == [23, 25]
         if held == "capability":
             assert r.player.calls.count("getGroups") == 2
+        else:
+            # Confirm current eligibility, then read full state on both
+            # sides of reservation without repeating unrelated reads.
+            before_load = r.player.calls[: r.player.calls.index("loadAudioClip")]
+            assert before_load.count("GetVolume") == 2
+            assert before_load.count("GetMute") == 3
     finally:
         release.set()
     await until(lambda: r.readings[-1]["ready"])
@@ -927,3 +934,142 @@ async def test_disarm_without_identifier_never_guesses(rig):
     assert "cancelAudioClip" not in r.player.calls and len(r.loads) == 1
     logging.getLogger(__name__).info("Disarm to unresolved without ID: %.1f ms", elapsed * 1000)
     assert elapsed < 3
+
+
+async def test_second_press_while_periodic_read_straddles_done(rig, monkeypatch):
+    from aiohttp import web
+
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    captured, release = asyncio.Event(), asyncio.Event()
+    prepare = web.Response.prepare
+    resolve = audio.resolve
+
+    async def hold_mute(response, request):
+        if request.headers.get("SOAPACTION", "").endswith("#GetMute"):
+            captured.set()
+            await release.wait()
+        return await prepare(response, request)
+
+    async def resolve_second(*args):
+        media = await resolve(*args)
+        release.set()  # The periodic read completes as the next preflight begins.
+        return media
+
+    monkeypatch.setattr(web.Response, "prepare", hold_mute)
+    monkeypatch.setattr(audio, "resolve", resolve_second)
+    r.adapter._refresh.set()
+    try:
+        await until(captured.is_set)
+        await r.device.socket.send_json(snapshot(("owned", "DONE")))
+        await until(lambda: not r.adapter.audio.tasks)
+        assert r.saved[-1]["phase"] == "done" and not r.readings[-1]["ready"]
+        r.player.calls.clear()
+        r.device.load = ({"success": True}, {"id": "next"})
+        r.device.after_load = (snapshot(("next", "ACTIVE"), ("next", "DONE")),)
+        await r.send(r.request(2, volume=25))
+        await until(lambda: not r.adapter.audio.tasks and r.readings[-1]["ready"])
+    finally:
+        release.set()
+    assert r.saved[-1]["phase"] == "done" and r.loads == [23, 25]
+    # The initial check joins the poll. Both reservation checks are fresh.
+    before_load = r.player.calls[: r.player.calls.index("loadAudioClip")]
+    assert before_load.count("GetMute") == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal", "reason"),
+    [
+        ({"mute": 1}, "muted", "muted"),
+        ({"peer": True}, "grouped", "grouped"),
+        ({"success": False}, "capability_unknown", "unknown"),
+        ({"offline": True}, "unavailable", "unknown"),
+    ],
+)
+async def test_delayed_success_cannot_replace_newer_refusal(rig, monkeypatch, change, refusal, reason):
+    from aiohttp import web
+
+    r = rig
+    await r.send(r.request())
+    await until(lambda: r.saved[-1]["phase"] == "active")
+    captured, release = asyncio.Event(), asyncio.Event()
+    send = web.WebSocketResponse.send_json
+
+    async def hold_groups(ws, data, **kwargs):
+        if "players" in data[1] and not captured.is_set():
+            captured.set()
+            await release.wait()
+        await send(ws, data, **kwargs)
+
+    monkeypatch.setattr(web.WebSocketResponse, "send_json", hold_groups)
+    try:
+        await r.device.socket.send_json(snapshot(("owned", "DONE")))
+        await until(lambda: captured.is_set() and not r.adapter.audio.tasks)
+        assert r.saved[-1]["phase"] == "done"
+        previous = r.adapter.last_poll
+        vars(r.player).update(change)
+        await r.send(r.request(2))
+        await until(lambda: not r.adapter.audio.tasks)
+        assert r.saved[-1]["phase"] == "skipped" and r.saved[-1]["reason"] == refusal
+    finally:
+        release.set()
+    await until(lambda: r.adapter.last_poll != previous)
+    assert not any(sample["ready"] for sample in r.readings[1:])
+    assert r.readings[-1]["reason"] == r.adapter.reason() == reason and r.loads == [23]
+
+    vars(r.player).update(mute=0, peer=False, offline=False, success=True)
+    await r.adapter.reload_bindings(list(r.bindings.values()))
+    await until(lambda: r.readings[-1]["ready"])
+    assert r.player.calls.count("loadAudioClip") == 1
+
+
+async def test_newer_poll_supersedes_refusal_awaiting_storage(rig, monkeypatch):
+    r = rig
+    outcome = storage.outcome
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_refusal(owner, result):
+        if result["reason"] == "muted":
+            writing.set()
+            await release.wait()
+        await outcome(owner, result)
+
+    monkeypatch.setattr(storage, "outcome", hold_refusal)
+    r.player.mute = 1
+    try:
+        await r.send(r.request())
+        await until(writing.is_set)
+        r.player.mute = 0
+        before = r.adapter.last_poll
+        r.adapter._refresh.set()
+        await until(lambda: r.adapter.last_poll != before)
+        assert not r.readings[-1]["ready"]
+    finally:
+        release.set()
+    await until(lambda: not r.adapter.audio.tasks)
+    assert r.saved[-1]["reason"] == "muted" and not r.loads
+    assert r.readings[-1]["ready"] and r.adapter.readiness()["ready"]
+
+
+async def test_reload_during_grouped_readiness_stops_old_publication(rig):
+    r = rig
+    bindings = list(r.bindings.values())
+    retired = r.bindings["audio_ready"].model_copy(update={"id": uuid.uuid4(), "datapoint_id": uuid.uuid4()})
+    published = []
+
+    async def reload_on_grouped(event):
+        published.append(event.binding_id)
+        if json.loads(event.value)["reason"] == "grouped":
+            r.player.peer = False
+            await r.adapter.reload_bindings(bindings)
+
+    r.bus.subscribe(DataValueEvent, reload_on_grouped)
+    r.player.peer = True
+    await r.adapter.reload_bindings([*bindings, retired])
+    await until(lambda: len(published) >= 2 and r.readings[-1]["ready"])
+    grouped, recovered = r.readings[-2:]
+    assert grouped["reason"] == "grouped" and not grouped["ready"]
+    assert recovered["session"] != grouped["session"]
+    assert published == [r.bindings["audio_ready"].id] * 2
+    assert not r.loads

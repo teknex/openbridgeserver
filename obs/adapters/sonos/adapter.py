@@ -83,14 +83,19 @@ def _verified_group(player: SoCo, player_id: str, deadline: float) -> ET.Element
     return matches[0][1]
 
 
-def _read_state(config: SonosConfig) -> dict[str, Any]:
+def _read_state(config: SonosConfig, *, eligibility_only=False) -> dict[str, Any]:
     """Bracket the independent state reads with identity checks in case the IP changes hands."""
     deadline = monotonic() + _TIMEOUT
     player = SoCo(str(config.host))
     before = _verified_group(player, config.player_id, deadline)
-    transport = player.avTransport.GetTransportInfo([("InstanceID", 0)], timeout=_remaining(deadline))["CurrentTransportState"]
     master = [("InstanceID", 0), ("Channel", "Master")]
-    volume = int(player.renderingControl.GetVolume(master, timeout=_remaining(deadline))["CurrentVolume"])
+    state = {}
+    if not eligibility_only:
+        transport = player.avTransport.GetTransportInfo([("InstanceID", 0)], timeout=_remaining(deadline))["CurrentTransportState"]
+        volume = int(player.renderingControl.GetVolume(master, timeout=_remaining(deadline))["CurrentVolume"])
+        if not transport or not 0 <= volume <= 100:
+            raise ValueError("Invalid player state")
+        state.update(available=True, transport=transport, volume=volume)
     mute = player.renderingControl.GetMute(master, timeout=_remaining(deadline))["CurrentMute"]
     group = _verified_group(player, config.player_id, deadline)
     if ET.tostring(before) != ET.tostring(group):
@@ -98,9 +103,9 @@ def _read_state(config: SonosConfig) -> dict[str, Any]:
     members = sorted(member.attrib["UUID"] for member in group.iter() if member.tag in ("ZoneGroupMember", "Satellite"))
     if members == [config.player_id] and group.get("Coordinator") != config.player_id:
         raise ValueError("Inconsistent solo group")
-    if not transport or not 0 <= volume <= 100 or mute not in ("0", "1"):
+    if mute not in ("0", "1"):
         raise ValueError("Invalid player state")
-    return {"available": True, "transport": transport, "volume": volume, "mute": mute == "1", "group_members": ",".join(members)}
+    return state | {"mute": mute == "1", "group_members": ",".join(members)}
 
 
 async def _capability(client: SonosWebsocket, config: SonosConfig) -> str:
@@ -141,7 +146,8 @@ class SonosAdapter(AdapterBase):
         self._refresh = asyncio.Event()
         self.refresh_due = False
         self._checking_after_clip = False
-        self._refresh_read: asyncio.Task | None = None
+        self._poll_read: asyncio.Task | None = None
+        self._refusal: tuple[int, str] | None = None
         self._state: dict[str, Any] = {}
         self._sent: dict = {}
         self._household = self._cfg.household_id
@@ -177,7 +183,11 @@ class SonosAdapter(AdapterBase):
             return "recovery"
         if not self.admitting:
             return "bindings"
-        if self._checking_after_clip or self.refresh_due or self.audio.full or self.audio.active or self.audio.replacement:
+        if self.audio.full or self.audio.active or self.audio.replacement:
+            return "busy"
+        if self._refusal:
+            return self._refusal[1]
+        if self._checking_after_clip or self.refresh_due:
             return "busy"
         if self._state["mute"]:
             return "muted"
@@ -217,6 +227,12 @@ class SonosAdapter(AdapterBase):
             self.refresh_due = False
             self._checking_after_clip = True
             self._refresh.set()
+
+    def refuse(self, number, reason):
+        # Record evidence when observed, before cleanup or persistence can
+        # delay the outcome. Even repeated refusals have distinct numbers.
+        self._refusal = (number, "unknown" if reason == "unavailable" else reason.removeprefix("capability_"))
+        return reason
 
     async def ready(self):
         for b in self._bindings:
@@ -344,9 +360,9 @@ class SonosAdapter(AdapterBase):
     @asynccontextmanager
     async def _client(self):
         async with aiohttp.ClientSession(ws_response_class=StatusSocket) as session, AsyncExitStack() as cleanup:
-            # A warm completion poll has its own socket and a known household.
+            # A warm poll has its own socket and a known household.
             # Its capability query must not queue the next command behind it.
-            independent = self._checking_after_clip and self._household and asyncio.current_task() is self._task
+            independent = self._household and asyncio.current_task() is self._task
             async with nullcontext() if independent else self._discovery, asyncio.timeout(2 * _TIMEOUT):
                 client = SonosWebsocket(
                     str(self._cfg.host), player_id=self._cfg.player_id, household_id=self._household or None, session=session, timeout=_TIMEOUT
@@ -372,9 +388,9 @@ class SonosAdapter(AdapterBase):
                 pass
 
     async def initial_state(self):
-        # Join only a still-running post-clip sample. The checks on both
+        # Join any still-running poll sample. The checks on both
         # sides of the loading reservation always take independent readings.
-        read = self._refresh_read
+        read = self._poll_read
         if read is not None and not read.done():
             # A press timing out must not cancel the poll. A failure or
             # adverse sample may predate the press, so check it afresh.
@@ -383,25 +399,40 @@ class SonosAdapter(AdapterBase):
                 state = read.result()
                 if not state["mute"] and state["group_members"] == self._cfg.player_id:
                     return state
+            # Recheck identity, grouping and mute. Transport and volume will
+            # be read again on both sides of the loading reservation.
+            return await self._read(eligibility_only=True)
         return await self._read()
 
-    async def _read(self) -> dict[str, Any]:
+    async def _read(self, *, eligibility_only=False) -> dict[str, Any]:
         # SoCo shares a player object per IP. Serialize polling and preflight.
         async with self._reads:
             # Cancelling to_thread does not stop a running request. Drain it before
             # disconnect returns so a restarted instance cannot overlap the old one.
-            worker = asyncio.create_task(asyncio.to_thread(_read_state, self._cfg))
-            if self._checking_after_clip and asyncio.current_task() is self._task:
-                self._refresh_read = worker
+            worker = asyncio.create_task(asyncio.to_thread(_read_state, self._cfg, eligibility_only=eligibility_only))
+            if asyncio.current_task() is self._task:
+                self._poll_read = worker
             try:
                 return await asyncio.shield(worker)
             except asyncio.CancelledError:
                 await asyncio.gather(worker, return_exceptions=True)
                 raise
             finally:
-                self._refresh_read = None
+                self._poll_read = None
+
+    def _defer_refresh(self):
+        # A press can arrive before a queued refresh or during its SOAP read.
+        # Let the job run its own checks and resume the refresh once idle.
+        if self._checking_after_clip and self.audio.active:
+            self.refresh_due = True
+            self._checking_after_clip = False
+            return True
+        return False
 
     async def _poll(self) -> None:
+        if self._defer_refresh():
+            return
+        refusal = self._refusal
         code = None
         try:
             state = await self._read()
@@ -411,11 +442,7 @@ class SonosAdapter(AdapterBase):
             logger.debug("Sonos state read failed (%s)", type(exc).__name__)
             code = "sonosReadFailed"
 
-        if self._checking_after_clip and self.audio.active:
-            # A new press needs its own socket and capability check. Leave
-            # discovery to that job and finish refreshing when it settles.
-            self.refresh_due = True
-            self._checking_after_clip = False
+        if self._refresh.is_set() or self._defer_refresh():
             return
 
         if code:
@@ -428,8 +455,12 @@ class SonosAdapter(AdapterBase):
                 logger.debug("Sonos capability read failed (%s)", type(exc).__name__)
                 state["audio_clip"] = "unknown"
 
-        if self._checking_after_clip and self._refresh.is_set():
-            return  # This poll started before the clip finished.
+        if self._refresh.is_set():
+            return  # A reload or completion superseded this sample.
+        # Publish the other readings normally. Only a poll started after
+        # the latest adverse preflight can restore readiness.
+        if self._refusal == refusal:
+            self._refusal = None
         self._checking_after_clip = False
         if not code:
             self.last_poll = now().isoformat()
